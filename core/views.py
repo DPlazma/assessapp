@@ -16,6 +16,20 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+# ── Academic year selector ─────────────────────────────────────────
+
+@login_required
+@require_POST
+def switch_academic_year(request):
+    """Set the active academic year in the session and redirect back."""
+    year_id = request.POST.get("year_id")
+    if year_id and year_id.isdigit():
+        year_id = int(year_id)
+        if AcademicYear.objects.filter(pk=year_id).exists():
+            request.session["active_year_id"] = year_id
+    return redirect(request.POST.get("next", "/"))
+
+
 # ── Setup hub ──────────────────────────────────────────────────────
 
 @slt_required
@@ -76,7 +90,16 @@ def classes_manage(request):
     """
     from students.models import Student, PATHWAY_CHOICES, PHASE_CHOICES
 
+    active_year = None
+    session_year_id = request.session.get("active_year_id")
+    if session_year_id:
+        active_year = AcademicYear.objects.filter(pk=session_year_id).first()
+    if not active_year:
+        active_year = AcademicYear.objects.filter(is_current=True).first()
+
     classes = ClassGroup.objects.all().order_by("name")
+    if active_year:
+        classes = classes.filter(academic_year=active_year)
 
     if request.method == "POST":
         updated = 0
@@ -422,17 +445,31 @@ def dashboard(request):
     profile = getattr(user, "staffprofile", None)
     role_display = profile.get_role_display() if profile else "Staff"
 
-    # Get user's designated classes
+    # ── Active academic year (from session / current) ──────────
+    active_year = None
+    session_year_id = request.session.get("active_year_id")
+    if session_year_id:
+        active_year = AcademicYear.objects.filter(pk=session_year_id).first()
+    if not active_year:
+        active_year = AcademicYear.objects.filter(is_current=True).first()
+    if not active_year:
+        active_year = AcademicYear.objects.order_by("-start_date").first()
+
+    # Get user's designated classes (filtered to active year)
     assigned_classes = ClassGroup.objects.filter(
         assignments__user=user
     ).distinct()
+    if active_year:
+        assigned_classes = assigned_classes.filter(academic_year=active_year)
 
-    # Get classes currently covered by this user
+    # Get classes currently covered by this user (filtered to active year)
     covered_classes = ClassGroup.objects.filter(
         covers__user=user,
         covers__start_date__lte=today,
         covers__end_date__gte=today,
     ).distinct()
+    if active_year:
+        covered_classes = covered_classes.filter(academic_year=active_year)
 
     # Primary class is the first assigned class (or first covered class)
     my_class = assigned_classes.first()
@@ -450,9 +487,7 @@ def dashboard(request):
     # Students in my class OR covered class
     students = []
     if active_class:
-        students = active_class.students.filter(is_active=True).order_by(
-            "last_name", "first_name"
-        )
+        students = active_class.active_students()
     # SLT / pathway leads with no class see the pathway-tile view instead
     # (rendered by the my_class widget) — no flat student dump needed.
 
@@ -1460,10 +1495,17 @@ def arbor_import_preview(request):
     year_form_ids = {str(f.get("id")) for f in year_forms}
 
     # ── Build class group preview ──
-    local_classes = {cg.name: cg for cg in ClassGroup.objects.all()}
+    import re as _re
+    if local_ay:
+        local_classes = {cg.name: cg for cg in ClassGroup.objects.filter(academic_year=local_ay)}
+    else:
+        local_classes = {cg.name: cg for cg in ClassGroup.objects.all()}
     class_preview = []
     for form in year_forms:
         name = form.get("displayName", "")
+        if not name:
+            continue
+        name = _re.sub(r"\s*\(\d{4}/\d{4}(?:\s*-[^)]*)?\)\s*$", "", name).strip()
         if not name:
             continue
         existing = local_classes.get(name)
@@ -1623,6 +1665,21 @@ def arbor_import_run(request):
     if not selected_year_id:
         return JsonResponse({"ok": False, "msg": "No academic year selected."})
 
+    # Find or create the matching local AcademicYear for stamping on ClassGroups
+    try:
+        arbor_years = client.fetch_academic_years()
+        selected_year_info = next(
+            (y for y in arbor_years if str(y.get("id")) == str(selected_year_id)), None
+        )
+    except Exception:
+        selected_year_info = None
+
+    local_ay = None
+    if selected_year_info:
+        year_name = (selected_year_info.get("displayName") or "").strip()
+        if year_name:
+            local_ay = AcademicYear.objects.filter(name=year_name).first()
+
     results = {
         "classes_created": 0,
         "students_created": 0,
@@ -1645,23 +1702,63 @@ def arbor_import_run(request):
         # ── 1. Class groups (only from selected year) ──
         class_map = {}  # name → ClassGroup
         if import_classes or import_students:
+            import re
             for form in year_forms:
                 name = form.get("displayName", "").strip()
                 if not name:
                     continue
-                cg, created = ClassGroup.objects.get_or_create(name=name)
+                # Arbor appends " (YYYY/YYYY)" to form names — strip it
+                # since we use the academic_year FK to differentiate.
+                name = re.sub(r"\s*\(\d{4}/\d{4}(?:\s*-[^)]*)?\)\s*$", "", name).strip()
+                if not name:
+                    continue
+                if local_ay:
+                    cg, created = ClassGroup.objects.get_or_create(
+                        name=name, academic_year=local_ay,
+                    )
+                else:
+                    cg, created = ClassGroup.objects.get_or_create(name=name)
                 class_map[name] = cg
                 if created:
                     results["classes_created"] += 1
-            # Also load existing ones not from Arbor
-            for cg in ClassGroup.objects.all():
-                class_map.setdefault(cg.name, cg)
+            # Also load existing year's classes not from Arbor
+            if local_ay:
+                for cg in ClassGroup.objects.filter(academic_year=local_ay):
+                    class_map.setdefault(cg.name, cg)
+            else:
+                for cg in ClassGroup.objects.all():
+                    class_map.setdefault(cg.name, cg)
 
         # ── 2. Students (filtered to year's registration forms) ──
         if import_students:
+            from students.models import ClassMembership
+
+            # Fetch students via two routes:
+            # a) Global student list (for name/DOB updates + current-year forms)
             arbor_students = client.fetch_students_full()
             local_students = {s.upn: s for s in Student.objects.all() if s.upn}
 
+            # b) Per-form student lists (for future-year allocations)
+            #    Arbor's Student.registrationForm only shows the current year,
+            #    so for future years we query each form's students relation.
+            form_student_map = {}  # class_name → [{ upn, displayName, ... }]
+            for form_id in year_form_ids:
+                data = client.graphql(
+                    "{ RegistrationForm(id: %s) {"
+                    "  id displayName"
+                    "  students { id upn displayName legalFirstName legalLastName"
+                    "              person { dateOfBirth } }"
+                    "} }" % form_id
+                )
+                for f in data.get("RegistrationForm", []):
+                    raw_name = (f.get("displayName") or "").strip()
+                    clean_name = re.sub(
+                        r"\s*\(\d{4}/\d{4}(?:\s*-[^)]*)?\)\s*$", "", raw_name
+                    ).strip()
+                    for st in f.get("students") or []:
+                        form_student_map.setdefault(clean_name, []).append(st)
+
+            # Process global student list (current-year form matches)
             for s in arbor_students:
                 upn = (s.get("upn") or "").strip()
                 if not upn:
@@ -1670,7 +1767,6 @@ def arbor_import_run(request):
                 reg = s.get("registrationForm") or {}
                 form_id = str(reg.get("id") or "")
 
-                # Skip students not in the selected year's forms
                 if form_id and form_id not in year_form_ids:
                     continue
 
@@ -1696,22 +1792,67 @@ def arbor_import_run(request):
                         if existing.class_group_id != cg.id:
                             existing.class_group = cg
                             updated = True
+                        ClassMembership.objects.get_or_create(
+                            student=existing, class_group=cg,
+                        )
                     if updated:
                         existing.save()
                         results["students_updated"] += 1
                 else:
                     try:
-                        Student.objects.create(
+                        cg = class_map.get(class_name)
+                        new_student = Student.objects.create(
                             upn=upn,
                             first_name=first or "Unknown",
                             last_name=last or "Unknown",
                             date_of_birth=dob_raw or None,
-                            class_group=class_map.get(class_name),
+                            class_group=cg,
                             is_active=True,
                         )
+                        if cg:
+                            ClassMembership.objects.get_or_create(
+                                student=new_student, class_group=cg,
+                            )
                         results["students_created"] += 1
                     except Exception as e:
                         results["errors"].append(f"Student {upn}: {e}")
+
+            # Process per-form student lists (future-year allocations)
+            for class_name, form_students in form_student_map.items():
+                cg = class_map.get(class_name)
+                if not cg:
+                    continue
+                for st in form_students:
+                    upn = (st.get("upn") or "").strip()
+                    if not upn:
+                        continue
+                    first = (st.get("legalFirstName") or "").strip()
+                    last = (st.get("legalLastName") or "").strip()
+                    dob_raw = (st.get("person") or {}).get("dateOfBirth")
+
+                    existing = local_students.get(upn)
+                    if existing:
+                        ClassMembership.objects.get_or_create(
+                            student=existing, class_group=cg,
+                        )
+                        results["students_updated"] += 1
+                    else:
+                        try:
+                            new_student = Student.objects.create(
+                                upn=upn,
+                                first_name=first or "Unknown",
+                                last_name=last or "Unknown",
+                                date_of_birth=dob_raw or None,
+                                class_group=cg,
+                                is_active=True,
+                            )
+                            ClassMembership.objects.get_or_create(
+                                student=new_student, class_group=cg,
+                            )
+                            local_students[upn] = new_student
+                            results["students_created"] += 1
+                        except Exception as e:
+                            results["errors"].append(f"Student {upn}: {e}")
 
         # ── 3. Staff ──
         staff_name_map = {}  # lowercase full name → User
@@ -1921,6 +2062,17 @@ def search_global(request):
 
         student_qs = Student.objects.filter(is_active=True).select_related("class_group")
         class_qs = ClassGroup.objects.all()
+
+        # Scope to the active academic year
+        active_year_id = request.session.get("active_year_id")
+        _ay = None
+        if active_year_id:
+            _ay = AcademicYear.objects.filter(pk=active_year_id).first()
+        if not _ay:
+            _ay = AcademicYear.objects.filter(is_current=True).first()
+        if _ay:
+            class_qs = class_qs.filter(academic_year=_ay)
+            student_qs = student_qs.filter(class_group__academic_year=_ay)
 
         if user.is_superuser or role in ("slt", "subject_lead"):
             pass  # full scope

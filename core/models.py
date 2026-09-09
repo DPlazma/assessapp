@@ -278,3 +278,34 @@ class ArborSyncLog(models.Model):
 
     def __str__(self):
         return f"Sync {self.started_at:%Y-%m-%d %H:%M} — {self.get_status_display()}"
+
+
+class AuditLog(models.Model):
+    """Immutable audit trail for security-sensitive actions."""
+
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="audit_logs",
+    )
+    action = models.CharField(max_length=50, db_index=True)
+    object_type = models.CharField(max_length=50, blank=True)
+    object_id = models.CharField(max_length=50, blank=True)
+    object_repr = models.CharField(max_length=255, blank=True)
+    student_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    details = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ["-timestamp"]
+        indexes = [
+            models.Index(fields=["action", "-timestamp"]),
+        ]
+
+    def __str__(self):
+        who = self.user.username if self.user else "system"
+        return f"{self.timestamp:%Y-%m-%d %H:%M} {who} — {self.action}"

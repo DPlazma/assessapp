@@ -22,6 +22,12 @@
     .grid-cell { min-width: 100px; }
     .grid-cell .change-arrow { font-size: 0.65rem; vertical-align: middle; }
     .carried-status { opacity: 0.30; }
+    /* AI button loading state */
+    .ai-gen-btn[disabled] {
+        opacity: 0.5;
+        pointer-events: none;
+        cursor: not-allowed;
+    }
     /* EHCP status badges */
     .ehcp-status-NOT_STARTED { background-color: #6c757d; color: #fff; }
     .ehcp-status-IN_PROGRESS { background-color: #0d6efd; color: #fff; }
@@ -63,11 +69,13 @@
 <div class="card mb-4 shadow-sm">
     <div class="card-header bg-light d-flex align-items-center justify-content-between">
         <h6 class="mb-0"><i class="bi bi-robot me-2"></i>AI Progress Summary</h6>
-        <button class="btn btn-outline-primary btn-sm"
+        <button class="btn btn-outline-primary btn-sm ai-gen-btn"
+                id="ai-summary-btn"
                 hx-get="{% url 'students:ai_summary' student.pk %}"
                 hx-target="#ai-summary-content"
                 hx-swap="innerHTML"
-                hx-indicator="#ai-spinner">
+                hx-indicator="#ai-spinner"
+                hx-disabled-elt="this">
             <i class="bi bi-stars me-1"></i>{% if cached_ai_summary %}Regenerate{% else %}Generate Summary{% endif %}
         </button>
     </div>
@@ -83,7 +91,7 @@
         </div>
         <div id="ai-spinner" class="htmx-indicator text-center py-3">
             <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
-            <span class="text-muted">Generating summary...</span>
+            <span class="text-muted">Generating summary — this can take up to 30 seconds…</span>
         </div>
     </div>
 </div>
@@ -92,11 +100,13 @@
 <div class="card mb-4 shadow-sm">
     <div class="card-header bg-light d-flex align-items-center justify-content-between">
         <h6 class="mb-0"><i class="bi bi-graph-up-arrow me-2"></i>Progress Patterns</h6>
-        <button class="btn btn-outline-info btn-sm"
+        <button class="btn btn-outline-info btn-sm ai-gen-btn"
+                id="ai-patterns-btn"
                 hx-get="{% url 'students:ai_patterns' student.pk %}"
                 hx-target="#ai-patterns-content"
                 hx-swap="innerHTML"
-                hx-indicator="#ai-patterns-spinner">
+                hx-indicator="#ai-patterns-spinner"
+                hx-disabled-elt="this">
             <i class="bi bi-search me-1"></i>{% if cached_ai_patterns %}Re-analyse{% else %}Analyse Patterns{% endif %}
         </button>
     </div>
@@ -112,7 +122,7 @@
         </div>
         <div id="ai-patterns-spinner" class="htmx-indicator text-center py-3">
             <div class="spinner-border spinner-border-sm text-info me-2" role="status"></div>
-            <span class="text-muted">Analysing patterns...</span>
+            <span class="text-muted">Analysing patterns — this can take up to 30 seconds…</span>
         </div>
     </div>
 </div>
@@ -809,5 +819,18 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
 {# Chart init script lives inside templates/students/_progress_charts.html so it #}
 {# re-runs after HTMX swaps the chart container. #}
+
+<script>
+(function() {
+    var COOLDOWN_MS = 10000;
+    document.body.addEventListener('htmx:afterRequest', function(evt) {
+        var btn = evt.detail.elt;
+        if (btn && btn.classList.contains('ai-gen-btn')) {
+            btn.disabled = true;
+            setTimeout(function() { btn.disabled = false; }, COOLDOWN_MS);
+        }
+    });
+})();
+</script>
 {% endif %}
 {% endblock %}

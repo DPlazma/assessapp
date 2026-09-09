@@ -231,6 +231,33 @@ topics (or clear the area focus) without the chart shape changing.
     const init = () => {
     const RAG_COLOURS = ['#6c757d', '#dc3545', '#fd7e14', '#198754'];
     const RAG_LABELS  = ['Not Assessed', 'Emerging', 'Developing', 'Secure'];
+    const ragSlices = (nya, eme, dev, sec) => {
+        const vals = [nya, eme, dev, sec];
+        const labels = [], data = [], backgroundColor = [];
+        vals.forEach((v, i) => {
+            if (v > 0) {
+                labels.push(RAG_LABELS[i]);
+                data.push(v);
+                backgroundColor.push(RAG_COLOURS[i]);
+            }
+        });
+        return { labels, data, backgroundColor };
+    };
+    const ragBarDatasets = (items) => {
+        const defs = [
+            { label: 'Not Assessed', key: 'not_yet', color: RAG_COLOURS[0] },
+            { label: 'Emerging', key: 'emerging', color: RAG_COLOURS[1] },
+            { label: 'Developing', key: 'developing', color: RAG_COLOURS[2] },
+            { label: 'Secure', key: 'secure', color: RAG_COLOURS[3] },
+        ];
+        return defs
+            .map(d => ({
+                label: d.label,
+                data: items.map(s => s[d.key] || 0),
+                backgroundColor: d.color,
+            }))
+            .filter(ds => ds.data.some(v => v > 0));
+    };
     const readJson = (id) => {
         const el = document.getElementById(id);
         return el ? JSON.parse(el.textContent) : null;
@@ -244,14 +271,17 @@ topics (or clear the area focus) without the chart shape changing.
     const overallCanvas = document.getElementById('chartsOverallDoughnut');
     if (overallCanvas) {
         killChart(overallCanvas);
+        const overall = ragSlices(
+            readJson('overall-nya'), readJson('overall-emerging'),
+            readJson('overall-developing'), readJson('overall-secure')
+        );
         new Chart(overallCanvas, {
             type: 'doughnut',
             data: {
-                labels: RAG_LABELS,
+                labels: overall.labels,
                 datasets: [{
-                    data: [readJson('overall-nya'), readJson('overall-emerging'),
-                           readJson('overall-developing'), readJson('overall-secure')],
-                    backgroundColor: RAG_COLOURS,
+                    data: overall.data,
+                    backgroundColor: overall.backgroundColor,
                 }]
             },
             options: {
@@ -270,12 +300,7 @@ topics (or clear the area focus) without the chart shape changing.
             type: 'bar',
             data: {
                 labels: subjData.map(s => s.name),
-                datasets: [
-                    { label: 'Not Assessed', data: subjData.map(s => s.not_yet),    backgroundColor: RAG_COLOURS[0] },
-                    { label: 'Emerging',     data: subjData.map(s => s.emerging),   backgroundColor: RAG_COLOURS[1] },
-                    { label: 'Developing',   data: subjData.map(s => s.developing), backgroundColor: RAG_COLOURS[2] },
-                    { label: 'Secure',       data: subjData.map(s => s.secure),     backgroundColor: RAG_COLOURS[3] },
-                ]
+                datasets: ragBarDatasets(subjData),
             },
             options: {
                 indexAxis: 'y', responsive: true, maintainAspectRatio: false,
@@ -288,13 +313,15 @@ topics (or clear the area focus) without the chart shape changing.
     document.querySelectorAll('.subjectDoughnut').forEach(canvas => {
         killChart(canvas);
         const ds = canvas.dataset;
+        const mini = ragSlices(+ds.nya, +ds.eme, +ds.dev, +ds.sec);
+        if (!mini.data.length) return;
         new Chart(canvas, {
             type: 'doughnut',
             data: {
-                labels: RAG_LABELS,
+                labels: mini.labels,
                 datasets: [{
-                    data: [+ds.nya, +ds.eme, +ds.dev, +ds.sec],
-                    backgroundColor: RAG_COLOURS,
+                    data: mini.data,
+                    backgroundColor: mini.backgroundColor,
                     borderWidth: 1,
                 }]
             },
@@ -314,12 +341,7 @@ topics (or clear the area focus) without the chart shape changing.
             type: 'bar',
             data: {
                 labels: areaData.map(a => a.name),
-                datasets: [
-                    { label: 'Not Assessed', data: areaData.map(a => a.not_yet),    backgroundColor: RAG_COLOURS[0] },
-                    { label: 'Emerging',     data: areaData.map(a => a.emerging),   backgroundColor: RAG_COLOURS[1] },
-                    { label: 'Developing',   data: areaData.map(a => a.developing), backgroundColor: RAG_COLOURS[2] },
-                    { label: 'Secure',       data: areaData.map(a => a.secure),     backgroundColor: RAG_COLOURS[3] },
-                ]
+                datasets: ragBarDatasets(areaData),
             },
             options: {
                 indexAxis: 'y', responsive: true, maintainAspectRatio: false,
@@ -337,12 +359,7 @@ topics (or clear the area focus) without the chart shape changing.
             type: 'bar',
             data: {
                 labels: lvlData.map(l => l.name),
-                datasets: [
-                    { label: 'Not Assessed', data: lvlData.map(l => l.not_yet),    backgroundColor: RAG_COLOURS[0] },
-                    { label: 'Emerging',     data: lvlData.map(l => l.emerging),   backgroundColor: RAG_COLOURS[1] },
-                    { label: 'Developing',   data: lvlData.map(l => l.developing), backgroundColor: RAG_COLOURS[2] },
-                    { label: 'Secure',       data: lvlData.map(l => l.secure),     backgroundColor: RAG_COLOURS[3] },
-                ]
+                datasets: ragBarDatasets(lvlData),
             },
             options: {
                 indexAxis: 'y', responsive: true, maintainAspectRatio: false,
@@ -360,12 +377,7 @@ topics (or clear the area focus) without the chart shape changing.
             type: 'bar',
             data: {
                 labels: tlData.map(l => l.name),
-                datasets: [
-                    { label: 'Not Assessed', data: tlData.map(l => l.not_yet),    backgroundColor: RAG_COLOURS[0] },
-                    { label: 'Emerging',     data: tlData.map(l => l.emerging),   backgroundColor: RAG_COLOURS[1] },
-                    { label: 'Developing',   data: tlData.map(l => l.developing), backgroundColor: RAG_COLOURS[2] },
-                    { label: 'Secure',       data: tlData.map(l => l.secure),     backgroundColor: RAG_COLOURS[3] },
-                ]
+                datasets: ragBarDatasets(tlData),
             },
             options: {
                 indexAxis: 'y', responsive: true, maintainAspectRatio: false,

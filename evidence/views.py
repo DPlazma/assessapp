@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from assessments.models import AssessmentArea, AssessmentRecord
+from core.audit import AuditAction, log_audit
 from students.models import ClassGroup, Student, Subject
 
 from .blur import apply_blur_to_faces, detect_faces
@@ -522,6 +523,14 @@ def evidence_detail(request, pk):
     )
     links = item.student_links.select_related("student", "ehcp_target")
     first_student = links[0].student if links else None
+    log_audit(
+        AuditAction.EVIDENCE_VIEW,
+        request=request,
+        object_type="evidence",
+        object_id=pk,
+        object_repr=item.title or f"Evidence #{pk}",
+        student_id=first_student.pk if first_student else None,
+    )
     context = {"item": item, "student": first_student, "student_links": links}
     return render(request, "evidence/evidence_detail.html", context)
 
@@ -563,6 +572,14 @@ def evidence_delete(request, pk):
     first_link = item.student_links.select_related("student").first()
 
     if request.method == "POST":
+        log_audit(
+            AuditAction.EVIDENCE_DELETE,
+            request=request,
+            object_type="evidence",
+            object_id=pk,
+            object_repr=item.title or f"Evidence #{pk}",
+            student_id=first_link.student.pk if first_link else None,
+        )
         item.file.delete(save=False)
         if item.thumbnail:
             item.thumbnail.delete(save=False)
@@ -1636,6 +1653,15 @@ def ehcp_document_view(request, pk):
     doc = get_object_or_404(EHCPDocument.objects.select_related("student"), pk=pk)
     student = doc.student
 
+    log_audit(
+        AuditAction.EHCP_VIEW,
+        request=request,
+        object_type="ehcp_document",
+        object_id=pk,
+        object_repr=doc.title or doc.original_filename,
+        student_id=student.pk,
+    )
+
     if request.method == "POST":
         doc.edited_text = request.POST.get("edited_text", "")
         doc.title = request.POST.get("title", doc.title).strip()
@@ -1730,7 +1756,15 @@ def ehcp_annotation_update(request, pk):
 @login_required
 def ehcp_document_export_pdf(request, pk):
     """Export the EHCP PDF with annotations burned in."""
-    doc = get_object_or_404(EHCPDocument, pk=pk)
+    doc = get_object_or_404(EHCPDocument.objects.select_related("student"), pk=pk)
+    log_audit(
+        AuditAction.EHCP_EXPORT,
+        request=request,
+        object_type="ehcp_document",
+        object_id=pk,
+        object_repr=doc.title or doc.original_filename,
+        student_id=doc.student_id,
+    )
     annotations = list(doc.annotations.all())
 
     if not annotations:
@@ -1848,6 +1882,14 @@ def ehcp_document_delete(request, pk):
     """Delete an EHCP document."""
     doc = get_object_or_404(EHCPDocument.objects.select_related("student"), pk=pk)
     student_pk = doc.student.pk
+    log_audit(
+        AuditAction.EHCP_DELETE,
+        request=request,
+        object_type="ehcp_document",
+        object_id=pk,
+        object_repr=doc.title or doc.original_filename,
+        student_id=student_pk,
+    )
     # Remove file from disk
     if doc.file and os.path.isfile(doc.file.path):
         os.remove(doc.file.path)

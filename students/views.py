@@ -676,9 +676,14 @@ def student_progress(request, pk):
             if not ids:
                 return counts, 0
             latest = _latest_status_map(ids)
+            total = 0
             for sid_ in ids:
-                counts[latest.get(sid_, "NYA")] += 1
-            return counts, len(ids)
+                status = latest.get(sid_)
+                if status is None:
+                    continue
+                counts[status] += 1
+                total += 1
+            return counts, total
 
         def _entry_level_sort_key(obj):
             name = (getattr(obj, "name", "") or "").strip()
@@ -695,6 +700,8 @@ def student_progress(request, pk):
                 area__framework_id__in=assigned_fw_ids,
             ).values_list("pk", flat=True)
             counts, total = _counts_for(stmt_ids)
+            if total == 0:
+                continue
             subject_summaries.append({
                 "subject": subject,
                 "total": total,

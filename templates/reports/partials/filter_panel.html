@@ -25,6 +25,7 @@ Renders inside a collapsible card that submits via GET.
                             </option>
                             {% endfor %}
                         </select>
+                        <div class="form-text">Scopes which students appear — marks use latest status unless a term or dates are set</div>
                     </div>
                     <div class="col-md-4 col-lg-3">
                         <label class="form-label fw-bold"><i class="bi bi-calendar-week me-1"></i>Term</label>
@@ -36,7 +37,7 @@ Renders inside a collapsible card that submits via GET.
                             </option>
                             {% endfor %}
                         </select>
-                        <div class="form-text">Overrides academic year if set</div>
+                        <div class="form-text">Limits marks to assessments in this term</div>
                     </div>
                     <div class="col-md-4 col-lg-3">
                         <label class="form-label fw-bold"><i class="bi bi-calendar-range me-1"></i>Custom Dates</label>

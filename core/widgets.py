@@ -25,6 +25,8 @@ Role groups:
 from django.db.models import Count, Q
 from django.utils import timezone
 
+from core.year_utils import get_active_year as _get_active_year
+
 # ── Category colours (used for left-border on cards) ────────────────
 CATEGORY_COLOURS = {
     "data": "#0d6efd",      # blue
@@ -258,37 +260,33 @@ def _fetch_my_class(request, ctx):
     profile = getattr(user, "staffprofile", None)
     role_group = get_role_group(user)
     active_class = ctx.get("active_class")
+    active_year = _get_active_year(request)
 
     pathway_label_map = dict(PATHWAY_CHOICES)
 
-    # If teacher has an assigned/covered class, default to per-class view
-    # even if they're also flagged as SLT/lead.
     if active_class:
         return {
             "view_mode": "class",
             "pathway_groups": [],
         }
 
-    # No class — build a pathway-grouped view for leaders / SLT
     if role_group == "slt":
         pathways_to_show = [code for code, _ in PATHWAY_CHOICES]
     elif role_group == "pathway_lead" and profile and profile.lead_pathway:
         pathways_to_show = [profile.lead_pathway]
     else:
-        # teacher with no class, lead with no class — leave empty,
-        # template falls back to "no class assigned" message
         return {"view_mode": "empty", "pathway_groups": []}
 
     pathway_groups = []
     for code in pathways_to_show:
-        classes = (
-            ClassGroup.objects.filter(pathway=code)
-            .order_by("phase", "name")
-        )
+        classes = ClassGroup.objects.filter(pathway=code)
+        if active_year:
+            classes = classes.filter(academic_year=active_year)
+        classes = classes.order_by("phase", "name")
         class_rows = []
         total_students = 0
         for cg in classes:
-            count = cg.students.filter(is_active=True).count()
+            count = cg.active_students().count()
             total_students += count
             class_rows.append({
                 "cg": cg,
@@ -322,8 +320,18 @@ def _fetch_school_overview(request, ctx):
 
     User = get_user_model()
     term = Term.get_current()
-    total_students = Student.objects.filter(is_active=True).count()
-    total_classes = ClassGroup.objects.count()
+    active_year = _get_active_year(request)
+
+    from students.models import ClassMembership
+    student_qs = Student.objects.filter(is_active=True)
+    class_qs = ClassGroup.objects.all()
+    if active_year:
+        class_qs = class_qs.filter(academic_year=active_year)
+        student_qs = student_qs.filter(
+            class_memberships__class_group__academic_year=active_year
+        ).distinct()
+    total_students = student_qs.count()
+    total_classes = class_qs.count()
 
     assessments_school = 0
     evidence_school = 0

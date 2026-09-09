@@ -1,13 +1,14 @@
 from django.shortcuts import render, get_object_or_404
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponse, JsonResponse
-from django.db.models import Count, Q, Prefetch
+from django.db.models import Count, Max, Q, Prefetch
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from students.models import Student, Subject, ClassGroup
 from core.models import AcademicYear, Term
+from core.year_utils import get_active_year
 from staff.models import ClassAssignment, ClassCover, SubjectLead
 from assessments.views import _can_assess_student
 from assessments.models import (
@@ -19,7 +20,7 @@ from assessments.models import (
 )
 
 
-def _get_filter_options(params=None):
+def _get_filter_options(params=None, active_year=None):
     """Return all available filter values for the checkbox panel."""
 
     params = params or {}
@@ -49,12 +50,18 @@ def _get_filter_options(params=None):
         if selected_area_years:
             level_sub_areas = level_sub_areas.filter(area__year_group__in=selected_area_years)
 
+    class_qs = ClassGroup.objects.all()
+    student_qs = Student.objects.filter(is_active=True)
+    if active_year:
+        class_qs = class_qs.filter(academic_year=active_year)
+        student_qs = student_qs.filter(class_group__academic_year=active_year)
+
     return {
         "pathways": Student.PATHWAY_CHOICES,
         "phases": Student.PHASE_CHOICES,
-        "class_groups": ClassGroup.objects.all(),
+        "class_groups": class_qs,
         "year_groups": sorted(
-            Student.objects.filter(year_group__isnull=False)
+            student_qs.filter(year_group__isnull=False)
             .values_list("year_group", flat=True)
             .distinct()
         ),
@@ -66,7 +73,7 @@ def _get_filter_options(params=None):
                 "pathway": row["pathway"],
                 "class_id": row["class_group_id"],
             }
-            for row in Student.objects.filter(is_active=True)
+            for row in student_qs
             .order_by("last_name", "first_name")
             .values("pk", "first_name", "last_name", "year_group", "pathway", "class_group_id")
         ],
@@ -158,6 +165,110 @@ def _apply_date_filter_to_records(qs, date_from, date_to):
     if date_to:
         qs = qs.filter(assessed_date__lte=date_to)
     return qs
+
+
+def _parse_time_filter_keys(params):
+    """Return active time-filter keys for the filter panel (includes academic year)."""
+    active = {}
+    if params.get("date_from", "").strip():
+        active["date_from"] = params.get("date_from", "").strip()
+    if params.get("date_to", "").strip():
+        active["date_to"] = params.get("date_to", "").strip()
+    term_id = params.get("term", "").strip()
+    if term_id:
+        active["term"] = term_id
+    ay_id = params.get("academic_year", "").strip()
+    if ay_id:
+        active["academic_year"] = ay_id
+    return active
+
+
+def _get_record_date_range(params):
+    """Date window for assessment marks — term or custom dates only.
+
+    Academic year scopes *which students* appear in cohort reports, not
+    which mark dates count (otherwise a new year shows everything as NYA).
+    """
+    params = params or {}
+    active = {}
+
+    raw_from = params.get("date_from", "").strip()
+    raw_to = params.get("date_to", "").strip()
+    if raw_from or raw_to:
+        from datetime import date as dt_date
+        date_from = date_to = None
+        try:
+            if raw_from:
+                date_from = dt_date.fromisoformat(raw_from)
+                active["date_from"] = raw_from
+            if raw_to:
+                date_to = dt_date.fromisoformat(raw_to)
+                active["date_to"] = raw_to
+        except ValueError:
+            pass
+        if date_from or date_to:
+            return date_from, date_to, active
+
+    term_id = params.get("term", "").strip()
+    if term_id:
+        try:
+            term = Term.objects.get(pk=int(term_id))
+            active["term"] = term_id
+            return term.start_date, term.end_date, active
+        except (Term.DoesNotExist, ValueError):
+            pass
+
+    return None, None, active
+
+
+def _scope_students_to_academic_year(qs, params, request):
+    """Limit students to the selected (or active) academic year roster."""
+    ay_id = params.get("academic_year", "").strip()
+    if not ay_id:
+        active = get_active_year(request)
+        if active:
+            ay_id = str(active.pk)
+    if ay_id:
+        qs = qs.filter(
+            class_memberships__class_group__academic_year_id=int(ay_id)
+        ).distinct()
+    return qs
+
+
+def _latest_status_grid(student_ids, stmt_ids, date_from=None, date_to=None):
+    """Return {student_id: {statement_id: status}} using each student's latest mark."""
+    if not student_ids or not stmt_ids:
+        return {}
+    rec_qs = AssessmentRecord.objects.filter(
+        student_id__in=student_ids,
+        statement_id__in=stmt_ids,
+    )
+    rec_qs = _apply_date_filter_to_records(rec_qs, date_from, date_to)
+    latest_ids = list(
+        rec_qs.values("student_id", "statement_id")
+        .annotate(latest_id=Max("id"))
+        .values_list("latest_id", flat=True)
+    )
+    grid = {}
+    if latest_ids:
+        for row in AssessmentRecord.objects.filter(id__in=latest_ids).values(
+            "student_id", "statement_id", "status"
+        ):
+            grid.setdefault(row["student_id"], {})[row["statement_id"]] = row["status"]
+    return grid
+
+
+def _cohort_time_label(date_from, date_to, time_filters):
+    """Human-readable cohort period — distinguishes roster year from mark dates."""
+    mark_label = _time_label(date_from, date_to, time_filters)
+    ay_id = time_filters.get("academic_year")
+    if ay_id and mark_label == "All time":
+        try:
+            ay = AcademicYear.objects.get(pk=int(ay_id))
+            return f"{ay.name} · latest marks (all time)"
+        except (AcademicYear.DoesNotExist, ValueError):
+            pass
+    return mark_label
 
 
 def _time_label(date_from, date_to, time_filters):
@@ -267,10 +378,12 @@ def _cohort_effective_params(request):
     )
 
     if not has_time_filters:
-        current_term = Term.get_current()
-        if current_term:
-            params.setlist("term", [str(current_term.pk)])
-            applied.append(f"Current term: {current_term}")
+        # Default roster to the active academic year; marks use all-time latest
+        # unless the user picks a term or custom dates.
+        active = get_active_year(request)
+        if active:
+            params.setlist("academic_year", [str(active.pk)])
+            applied.append(f"Academic year: {active.name}")
 
     if not has_scope_filters:
         profile = getattr(request.user, "staffprofile", None)
@@ -325,17 +438,19 @@ def cohort_report(request):
     Pagination keeps each page query small regardless of cohort size.
     """
     from django.core.paginator import Paginator
-    from django.db.models import Subquery, OuterRef
 
     effective_params, smart_defaults_applied = _cohort_effective_params(request)
-    filter_options = _get_filter_options(effective_params)
-    date_from, date_to, time_filters = _get_date_range(request, effective_params)
+    filter_options = _get_filter_options(effective_params, active_year=get_active_year(request))
+    date_from, date_to, mark_time_filters = _get_record_date_range(effective_params)
+    time_filters = _parse_time_filter_keys(effective_params)
+    time_filters.update(mark_time_filters)
 
     all_students = (
         Student.objects.filter(is_active=True)
         .select_related("class_group")
         .order_by("last_name", "first_name")
     )
+    all_students = _scope_students_to_academic_year(all_students, effective_params, request)
     all_students, active_filters = _apply_student_filters(request, all_students, effective_params)
     active_filters.update(time_filters)
 
@@ -372,7 +487,7 @@ def cohort_report(request):
             statements.append(stmt)
 
     total_students = all_students.count()
-    time_label = _time_label(date_from, date_to, time_filters)
+    time_label = _cohort_time_label(date_from, date_to, time_filters)
 
     # Paginate — keeps each page's query bounded to COHORT_PAGE_SIZE × statements
     paginator = Paginator(all_students, COHORT_PAGE_SIZE)
@@ -385,20 +500,7 @@ def cohort_report(request):
     if students and statements:
         stmt_ids = [s.pk for s in statements]
         student_ids = [student.pk for student in students]
-
-        latest_qs = AssessmentRecord.objects.filter(
-            student_id=OuterRef("student_id"),
-            statement_id=OuterRef("statement_id"),
-        )
-        latest_qs = _apply_date_filter_to_records(latest_qs, date_from, date_to)
-        latest_pks = latest_qs.order_by("-assessed_date", "-created_at").values("pk")[:1]
-
-        for r in AssessmentRecord.objects.filter(
-            student_id__in=student_ids,
-            statement_id__in=stmt_ids,
-            pk__in=Subquery(latest_pks),
-        ).values("student_id", "statement_id", "status"):
-            grid.setdefault(r["student_id"], {})[r["statement_id"]] = r["status"]
+        grid = _latest_status_grid(student_ids, stmt_ids, date_from, date_to)
 
     student_summaries = {}
     for student in students:
@@ -482,7 +584,7 @@ def subject_progress(request):
 
     Shows % of cohort at Secure / Developing / Emerging / NYA per subject.
     """
-    filter_options = _get_filter_options()
+    filter_options = _get_filter_options(active_year=get_active_year(request))
     date_from, date_to, time_filters = _get_date_range(request)
 
     students = Student.objects.filter(is_active=True)
@@ -575,41 +677,26 @@ def cohort_export_excel(request):
     except ImportError:
         return HttpResponse("openpyxl is not installed.", status=500)
 
+    effective_params, _ = _cohort_effective_params(request)
+    date_from, date_to, _ = _get_record_date_range(effective_params)
+
     students = Student.objects.filter(is_active=True).select_related("class_group")
-    students, _ = _apply_student_filters(request, students)
-    date_from, date_to, _ = _get_date_range(request)
+    students = _scope_students_to_academic_year(students, effective_params, request)
+    students, _ = _apply_student_filters(request, students, effective_params)
 
     areas = AssessmentArea.objects.select_related("subject", "framework").prefetch_related("statements")
-    areas = _apply_area_filters(request, areas)
+    areas = _apply_area_filters(request, areas, effective_params)
 
     statements = []
     for area in areas:
         for stmt in area.statements.all():
             statements.append(stmt)
 
-    # Build grid
-    from django.db.models import Subquery, OuterRef
-
     grid = {}
     if students.exists() and statements:
         stmt_ids = [s.pk for s in statements]
         student_ids = list(students.values_list("pk", flat=True))
-
-        latest_qs = AssessmentRecord.objects.filter(
-            student_id=OuterRef("student_id"),
-            statement_id=OuterRef("statement_id"),
-        )
-        latest_qs = _apply_date_filter_to_records(latest_qs, date_from, date_to)
-        latest_pks = latest_qs.order_by("-assessed_date", "-created_at").values("pk")[:1]
-
-        records = AssessmentRecord.objects.filter(
-            student_id__in=student_ids,
-            statement_id__in=stmt_ids,
-            pk__in=Subquery(latest_pks),
-        ).values("student_id", "statement_id", "status")
-
-        for r in records:
-            grid.setdefault(r["student_id"], {})[r["statement_id"]] = r["status"]
+        grid = _latest_status_grid(student_ids, stmt_ids, date_from, date_to)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -760,41 +847,28 @@ def cohort_export_pdf(request):
     """Export cohort report grid as a PDF."""
     import weasyprint
 
+    effective_params, _ = _cohort_effective_params(request)
+    date_from, date_to, mark_time_filters = _get_record_date_range(effective_params)
+    time_filters = _parse_time_filter_keys(effective_params)
+    time_filters.update(mark_time_filters)
+
     students = Student.objects.filter(is_active=True).select_related("class_group")
-    students, _ = _apply_student_filters(request, students)
-    date_from, date_to, time_filters = _get_date_range(request)
+    students = _scope_students_to_academic_year(students, effective_params, request)
+    students, _ = _apply_student_filters(request, students, effective_params)
 
     areas = AssessmentArea.objects.select_related("subject", "framework").prefetch_related("statements")
-    areas = _apply_area_filters(request, areas)
+    areas = _apply_area_filters(request, areas, effective_params)
 
     statements = []
     for area in areas:
         for stmt in area.statements.all():
             statements.append(stmt)
 
-    # Build grid
-    from django.db.models import Subquery, OuterRef
-
     grid = {}
     if students.exists() and statements:
         stmt_ids = [s.pk for s in statements]
         student_ids = list(students.values_list("pk", flat=True))
-
-        latest_qs = AssessmentRecord.objects.filter(
-            student_id=OuterRef("student_id"),
-            statement_id=OuterRef("statement_id"),
-        )
-        latest_qs = _apply_date_filter_to_records(latest_qs, date_from, date_to)
-        latest_pks = latest_qs.order_by("-assessed_date", "-created_at").values("pk")[:1]
-
-        records = AssessmentRecord.objects.filter(
-            student_id__in=student_ids,
-            statement_id__in=stmt_ids,
-            pk__in=Subquery(latest_pks),
-        ).values("student_id", "statement_id", "status")
-
-        for r in records:
-            grid.setdefault(r["student_id"], {})[r["statement_id"]] = r["status"]
+        grid = _latest_status_grid(student_ids, stmt_ids, date_from, date_to)
 
     # Pre-build rows for template (avoids dict-key lookup in Django templates)
     rows = []
@@ -816,7 +890,7 @@ def cohort_export_pdf(request):
             "cells": cells,
         })
 
-    time_label = _time_label(date_from, date_to, time_filters)
+    time_label = _cohort_time_label(date_from, date_to, time_filters)
     stmt_headers = [s.statement_text[:30] for s in statements]
 
     context = {

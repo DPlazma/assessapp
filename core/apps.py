@@ -6,6 +6,10 @@ class CoreConfig(AppConfig):
     name = "core"
 
     def ready(self):
+        from core.signals import connect_audit_signals
+
+        connect_audit_signals()
+
         # Extend django-allauth's Microsoft Graph $select so that the
         # Entra `employeeId` attribute (e.g. "Stf_520") is returned in
         # the user's extra_data. Without this, our social adapter can

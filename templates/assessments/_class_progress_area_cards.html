@@ -9,7 +9,7 @@
             <span class="text-muted small">{{ ad.area.subject.name }}</span>
         </div>
         <span class="d-flex gap-1 align-items-center">
-            <span class="badge bg-secondary" title="Not Yet Assessed">N {{ ad.totals.NYA }}</span>
+            {% if ad.totals.NYA %}<span class="badge bg-secondary" title="Not Yet Assessed">N {{ ad.totals.NYA }}</span>{% endif %}
             <span class="badge bg-danger" title="Emerging">E {{ ad.totals.EME }}</span>
             <span class="badge bg-warning text-dark" title="Developing">D {{ ad.totals.DEV }}</span>
             <span class="badge bg-success" title="Secure">S {{ ad.totals.SEC }}</span>
@@ -66,23 +66,26 @@
                            class="text-decoration-none">
                             {{ row.student.full_name }}
                         </a>
-                        {% if row.extra_levels %}
-                        <button class="btn btn-sm btn-outline-secondary ms-2 py-0 px-1"
-                                type="button"
-                                data-bs-toggle="collapse"
-                                data-bs-target="#{{ collapse_prefix }}-{{ row.collapse_id }}"
-                                aria-expanded="false"
-                                aria-controls="{{ collapse_prefix }}-{{ row.collapse_id }}"
-                                title="Show other levels">
-                            <i class="bi bi-chevron-down"></i>
-                        </button>
-                        {% endif %}
-                        {% if row.level_label %}
+                        {% if row.level_rows %}
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            {% for level_row in row.level_rows %}
+                            <button class="btn btn-sm btn-outline-secondary py-0 px-1"
+                                    type="button"
+                                    data-bs-toggle="collapse"
+                                    data-bs-target="#{{ collapse_prefix }}-{{ level_row.collapse_id }}"
+                                    aria-expanded="false"
+                                    title="Show/hide {{ level_row.level_label }} breakdown">
+                                {{ level_row.level_label }}
+                                <i class="bi bi-chevron-down ms-1" style="font-size:0.7rem;"></i>
+                            </button>
+                            {% endfor %}
+                        </div>
+                        {% elif row.level_label %}
                         <span class="badge bg-light text-dark border ms-2">{{ row.level_label }}</span>
                         {% endif %}
                     </td>
                     <td class="text-center">
-                        <span class="badge bg-secondary">{{ row.counts.NYA }}</span>
+                        {% if row.counts.NYA %}<span class="badge bg-secondary">{{ row.counts.NYA }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
                     </td>
                     <td class="text-center">
                         <span class="badge bg-danger">{{ row.counts.EME }}</span>
@@ -110,7 +113,35 @@
                         </div>
                     </td>
                 </tr>
-                {% if row.extra_levels %}
+                {% if row.level_rows %}
+                {% for level_row in row.level_rows %}
+                <tr class="collapse" id="{{ collapse_prefix }}-{{ level_row.collapse_id }}">
+                    <td colspan="6" class="bg-light-subtle py-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <span class="badge bg-light text-dark border" style="min-width:120px;">
+                                {{ level_row.level_label }}
+                            </span>
+                            <span class="badge bg-secondary">N {{ level_row.counts.NYA }}</span>
+                            <span class="badge bg-danger">E {{ level_row.counts.EME }}</span>
+                            <span class="badge bg-warning text-dark">D {{ level_row.counts.DEV }}</span>
+                            <span class="badge bg-success">S {{ level_row.counts.SEC }}</span>
+                            <div class="d-flex mini-bar flex-grow-1" style="max-width:260px;">
+                                {% if level_row.pct_emerging %}
+                                <div class="bg-danger" style="width:{{ level_row.pct_emerging }}%"></div>
+                                {% endif %}
+                                {% if level_row.pct_developing %}
+                                <div class="bg-warning" style="width:{{ level_row.pct_developing }}%"></div>
+                                {% endif %}
+                                {% if level_row.pct_secure %}
+                                <div class="bg-success" style="width:{{ level_row.pct_secure }}%"></div>
+                                {% endif %}
+                            </div>
+                            <span class="text-muted small">{{ level_row.total }} assessed</span>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+                {% elif row.extra_levels %}
                 <tr class="collapse" id="{{ collapse_prefix }}-{{ row.collapse_id }}">
                     <td colspan="6" class="bg-light-subtle">
                         <div class="small text-muted mb-2">Other levels in this topic</div>

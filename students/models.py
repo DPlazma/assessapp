@@ -19,6 +19,13 @@ class ClassGroup(models.Model):
     """A class group (e.g. 'Class 3B')."""
 
     name = models.CharField(max_length=100)
+    academic_year = models.ForeignKey(
+        "core.AcademicYear",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="class_groups",
+    )
     year_group = models.PositiveSmallIntegerField(
         blank=True, null=True, help_text="Year group number (e.g. 3)"
     )
@@ -36,6 +43,15 @@ class ClassGroup(models.Model):
 
     def __str__(self):
         return self.name
+
+    def active_students(self):
+        """Students linked to this class via ClassMembership (or legacy FK)."""
+        from_memberships = Student.objects.filter(
+            class_memberships__class_group=self, is_active=True
+        )
+        if from_memberships.exists():
+            return from_memberships.order_by("last_name", "first_name")
+        return self.students.filter(is_active=True).order_by("last_name", "first_name")
 
     @property
     def pathway_label(self):
@@ -89,6 +105,32 @@ class StudentGroup(models.Model):
         return self.owner_id == getattr(user, "pk", None) or getattr(
             user, "is_superuser", False
         )
+
+class ClassMembership(models.Model):
+    """Links a student to a class group for a specific academic year.
+
+    Allows the same student to appear in different classes across years
+    while preserving historical rosters.
+    """
+
+    student = models.ForeignKey(
+        "Student",
+        on_delete=models.CASCADE,
+        related_name="class_memberships",
+    )
+    class_group = models.ForeignKey(
+        ClassGroup,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+
+    class Meta:
+        unique_together = ["student", "class_group"]
+        ordering = ["class_group__academic_year", "student__last_name"]
+
+    def __str__(self):
+        return f"{self.student} → {self.class_group}"
+
 
 class Student(models.Model):
     """A student at the school."""

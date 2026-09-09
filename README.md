@@ -61,7 +61,7 @@ For production, also set `DJANGO_DEBUG=False`.
 - Set `DJANGO_DEBUG=False` and a real `DJANGO_SECRET_KEY`.
 - Configure `DJANGO_ALLOWED_HOSTS` to your real domain(s).
 - Put a TLS-terminating reverse proxy in front (or extend the bundled `nginx` service with certbot).
-- Take regular `pg_dump` backups of the `db` service.
+- Take regular `pg_dump` backups of the `db` service — see `docs/BACKUP_RESTORE.md` and `scripts/backup.sh`.
 
 ## Development
 

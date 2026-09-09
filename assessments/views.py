@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from core.decorators import slt_or_subject_lead_required
+from core.year_utils import get_active_year, year_classes_qs
 from students.models import Student, Subject, ClassGroup
 from staff.models import ClassAssignment, ClassCover, SubjectLead
 from core.models import Term, AcademicYear
@@ -1276,7 +1277,7 @@ def framework_detail(request, framework_id):
             framework=framework, student__isnull=False
         ).select_related("student", "assigned_by")
     )
-    class_groups = ClassGroup.objects.order_by("year_group", "name")
+    class_groups = year_classes_qs(request)
     students = Student.objects.filter(is_active=True).order_by(
         "class_group__name", "last_name", "first_name"
     )
@@ -1524,6 +1525,23 @@ def _cp_date_range(request):
     return None, None, "All time"
 
 
+def _sub_area_sort_key(sub_area):
+    """Sort sub-areas sensibly when ``order`` is duplicated (e.g. all 0)."""
+    import re
+
+    name = sub_area.name or ""
+    m = re.match(r"Year\s+(\d+)", name, re.I)
+    if m:
+        return (0, int(m.group(1)), name)
+    m = re.match(r"Years\s+(\d+)", name, re.I)
+    if m:
+        return (0, int(m.group(1)), name)
+    m = re.match(r"^(\d+)\.", name)
+    if m:
+        return (1, int(m.group(1)), name)
+    return (2, sub_area.order, name, sub_area.pk)
+
+
 def _cp_build_data(request, class_group, date_from=None, date_to=None,
                    students_override=None, fw_ids_override=None):
     """Core data builder for class progress — used by the page and exports.
@@ -1595,58 +1613,77 @@ def _cp_build_data(request, class_group, date_from=None, date_to=None,
     if date_to:
         rec_qs = rec_qs.filter(assessed_date__lte=date_to)
 
-    # Infer per-student, per-subject working level from highest non-NYA level.
-    student_subject_floor = {
-        (row["student_id"], row["statement__area__subject_id"]): row["max_order"]
-        for row in (
-            rec_qs.filter(
-                statement__sub_area__isnull=False,
-                status__in=("EME", "DEV", "SEC"),
-            )
-            .values("student_id", "statement__area__subject_id")
-            .annotate(max_order=models.Max("statement__sub_area__order"))
-        )
-        if row["max_order"] is not None
-    }
+    # Infer per-student working level by sub-area (not order — many frameworks use order=0).
+    from collections import Counter
 
+    _subject_counts = {}
+    _area_counts = {}
+    for row in rec_qs.filter(
+        statement__sub_area__isnull=False,
+        status__in=("EME", "DEV", "SEC"),
+    ).values("student_id", "statement__area__subject_id", "statement__area_id", "statement__sub_area_id"):
+        sk = (row["student_id"], row["statement__area__subject_id"])
+        ak = (row["student_id"], row["statement__area_id"])
+        sa = row["statement__sub_area_id"]
+        _subject_counts.setdefault(sk, Counter())[sa] += 1
+        _area_counts.setdefault(ak, Counter())[sa] += 1
+
+    student_subject_floor = {
+        key: cnt.most_common(1)[0][0] for key, cnt in _subject_counts.items()
+    }
     student_area_floor = {
-        (row["student_id"], row["statement__area_id"]): row["max_order"]
-        for row in (
-            rec_qs.filter(
-                statement__sub_area__isnull=False,
-                status__in=("EME", "DEV", "SEC"),
-            )
-            .values("student_id", "statement__area_id")
-            .annotate(max_order=models.Max("statement__sub_area__order"))
-        )
-        if row["max_order"] is not None
+        key: cnt.most_common(1)[0][0] for key, cnt in _area_counts.items()
     }
 
     area_level_labels = {
-        (area_id, order): name
-        for area_id, order, name in SubArea.objects.filter(area__in=areas)
-        .values_list("area_id", "order", "name")
+        sa.pk: sa.name
+        for sa in SubArea.objects.filter(area__in=areas)
     }
 
     statement_meta = {
-        sid: (subject_id, area_id, sub_order)
-        for sid, subject_id, area_id, sub_order in AssessmentStatement.objects.filter(
+        sid: (subject_id, area_id, sub_area_id)
+        for sid, subject_id, area_id, sub_area_id in AssessmentStatement.objects.filter(
             area__in=areas
-        ).values_list("pk", "area__subject_id", "area_id", "sub_area__order")
+        ).values_list("pk", "area__subject_id", "area_id", "sub_area_id")
     }
 
     def _statement_visible_for_student(student_id, statement_id):
-        subject_id, _area_id, sub_order = statement_meta.get(
+        """For non-level-grouped areas, only show statements at the student's working level."""
+        subject_id, _area_id, sub_area_id = statement_meta.get(
             statement_id, (None, None, None)
         )
-        floor = student_subject_floor.get((student_id, subject_id))
-        if floor is None:
+        if sub_area_id is None:
             return True
-        return sub_order is not None and sub_order == floor
+        floor_sub_area = student_subject_floor.get((student_id, subject_id))
+        if floor_sub_area is None:
+            return True
+        return sub_area_id == floor_sub_area
 
-    def _build_row_payload(student, level_label, counts, total, extra_levels=None, collapse_id=""):
+    def _build_row_payload(student, level_rows=None, counts=None, total=0, level_label=None,
+                           extra_levels=None, collapse_id=""):
+        """Build a student row. Level-based areas use ``level_rows``; others use ``counts``."""
+        if level_rows is not None:
+            combined = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0}
+            for lr in level_rows:
+                for k in combined:
+                    combined[k] += lr["counts"][k]
+            total = sum(combined.values())
+            return {
+                "student": student,
+                "level_rows": level_rows,
+                "level_label": None,
+                "counts": combined,
+                "total": total,
+                "pct_secure": round(combined["SEC"] / total * 100) if total else 0,
+                "pct_developing": round(combined["DEV"] / total * 100) if total else 0,
+                "pct_emerging": round(combined["EME"] / total * 100) if total else 0,
+                "pct_nya": round(combined["NYA"] / total * 100) if total else 0,
+                "extra_levels": [],
+                "collapse_id": collapse_id,
+            }
         return {
             "student": student,
+            "level_rows": [],
             "level_label": level_label,
             "counts": counts,
             "total": total,
@@ -1677,74 +1714,63 @@ def _cp_build_data(request, class_group, date_from=None, date_to=None,
         if not stmt_ids:
             continue
         has_levels = SubArea.objects.filter(area=area).exists()
-        area_level_orders = list(
-            SubArea.objects.filter(area=area)
-            .order_by("order", "name")
-            .values_list("order", flat=True)
+        sub_areas = sorted(
+            SubArea.objects.filter(area=area),
+            key=_sub_area_sort_key,
         )
         level_stmt_ids = {}
         for sid in stmt_ids:
-            _subject_id, area_id, sub_order = statement_meta.get(sid, (None, None, None))
-            if area_id != area.pk or sub_order is None:
+            _subject_id, area_id, sub_area_id = statement_meta.get(sid, (None, None, None))
+            if area_id != area.pk or sub_area_id is None:
                 continue
-            level_stmt_ids.setdefault(sub_order, []).append(sid)
+            level_stmt_ids.setdefault(sub_area_id, []).append(sid)
 
         student_rows = []
         area_totals = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0, "total": 0}
         for student in students:
             if has_levels:
                 per_level_rows = []
-                for order in area_level_orders:
-                    sids = level_stmt_ids.get(order, [])
+                for sub_area in sub_areas:
+                    sids = level_stmt_ids.get(sub_area.pk, [])
                     if not sids:
                         continue
                     level_counts = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0}
                     for sid in sids:
-                        st = status_lookup.get((student.pk, sid), "NYA")
+                        st = status_lookup.get((student.pk, sid))
+                        if st is None:
+                            continue
                         level_counts[st] += 1
 
-                    # For level-based areas, suppress raw NYA volume in class tables.
-                    level_counts["NYA"] = 0
-                    level_total = level_counts["SEC"] + level_counts["DEV"] + level_counts["EME"]
+                    level_total = (
+                        level_counts["SEC"] + level_counts["DEV"]
+                        + level_counts["EME"] + level_counts["NYA"]
+                    )
 
                     if level_total > 0:
                         per_level_rows.append({
-                            "order": order,
-                            "level_label": area_level_labels.get((area.pk, order)),
+                            "sub_area_id": sub_area.pk,
+                            "level_label": area_level_labels.get(sub_area.pk, sub_area.name),
                             "counts": level_counts,
                             "total": level_total,
                             "pct_secure": round(level_counts["SEC"] / level_total * 100) if level_total else 0,
                             "pct_developing": round(level_counts["DEV"] / level_total * 100) if level_total else 0,
                             "pct_emerging": round(level_counts["EME"] / level_total * 100) if level_total else 0,
                             "pct_nya": 0,
+                            "collapse_id": f"area-{area.pk}-student-{student.pk}-level-{sub_area.pk}",
                         })
 
                 if per_level_rows:
-                    area_floor = student_area_floor.get((student.pk, area.pk))
-                    if area_floor is None:
-                        area_floor = max(r["order"] for r in per_level_rows)
-
-                    primary = next(
-                        (r for r in per_level_rows if r["order"] == area_floor),
-                        max(per_level_rows, key=lambda r: r["order"]),
+                    row_payload = _build_row_payload(
+                        student=student,
+                        level_rows=per_level_rows,
+                        collapse_id=f"area-{area.pk}-student-{student.pk}-levels",
                     )
-                    extras = [r for r in per_level_rows if r["order"] != primary["order"]]
-                    extras.sort(key=lambda r: r["order"], reverse=True)
+                    student_rows.append(row_payload)
 
-                    student_rows.append(
-                        _build_row_payload(
-                            student=student,
-                            level_label=primary["level_label"],
-                            counts=primary["counts"],
-                            total=primary["total"],
-                            extra_levels=extras,
-                            collapse_id=f"area-{area.pk}-student-{student.pk}-levels",
-                        )
-                    )
-
-                    for k in primary["counts"]:
-                        area_totals[k] += primary["counts"][k]
-                    area_totals["total"] += primary["total"]
+                    for lr in per_level_rows:
+                        for k in lr["counts"]:
+                            area_totals[k] += lr["counts"][k]
+                        area_totals["total"] += lr["total"]
                 else:
                     counts = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0}
                     student_rows.append(
@@ -1761,10 +1787,13 @@ def _cp_build_data(request, class_group, date_from=None, date_to=None,
                     sid for sid in stmt_ids
                     if _statement_visible_for_student(student.pk, sid)
                 ]
+                total = 0
                 for sid in visible_stmt_ids:
-                    st = status_lookup.get((student.pk, sid), "NYA")
+                    st = status_lookup.get((student.pk, sid))
+                    if st is None:
+                        continue
                     counts[st] += 1
-                total = len(visible_stmt_ids)
+                    total += 1
 
                 student_rows.append(
                     _build_row_payload(
@@ -1956,7 +1985,10 @@ def _cp_chart_context(request, class_group, data, fw_ids_override=None):
             for stu_id in student_ids:
                 if not _statement_visible_for_student(stu_id, sid):
                     continue
-                counts[latest.get((stu_id, sid), "NYA")] += 1
+                status = latest.get((stu_id, sid))
+                if status is None:
+                    continue
+                counts[status] += 1
                 total += 1
         return counts, total
 
@@ -1973,6 +2005,8 @@ def _cp_chart_context(request, class_group, data, fw_ids_override=None):
         if assigned_fw_ids:
             stmt_qs = stmt_qs.filter(area__framework_id__in=assigned_fw_ids)
         counts, total = _counts_for(stmt_qs.values_list("pk", flat=True))
+        if total == 0:
+            continue
         subject_summaries.append({
             "subject": subj, "total": total,
             "secure": counts["SEC"], "developing": counts["DEV"],
@@ -1984,6 +2018,8 @@ def _cp_chart_context(request, class_group, data, fw_ids_override=None):
     if focus_subject:
         for area in _area_qs(focus_subject):
             counts, total = _counts_for(area.statements.values_list("pk", flat=True))
+            if total == 0:
+                continue
             area_breakdown.append({
                 "area": area, "total": total,
                 "secure": counts["SEC"], "developing": counts["DEV"],
@@ -2320,9 +2356,9 @@ def school_progress(request):
     if year_groups_filter:
         students_qs = students_qs.filter(year_group__in=[int(y) for y in year_groups_filter])
 
-    # Which classes to show
+    # Which classes to show (scoped to active academic year)
     class_filter = request.GET.getlist("class_group")
-    all_classes = ClassGroup.objects.order_by("year_group", "name")
+    all_classes = year_classes_qs(request)
     if class_filter:
         classes = all_classes.filter(pk__in=[int(c) for c in class_filter])
     else:
@@ -2397,9 +2433,11 @@ def school_progress(request):
             area_totals = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0, "total": 0}
             for student in students:
                 for sid in stmt_ids:
-                    st = status_lookup.get((student.pk, sid), "NYA")
+                    st = status_lookup.get((student.pk, sid))
+                    if st is None:
+                        continue
                     area_totals[st] += 1
-                area_totals["total"] += len(stmt_ids)
+                    area_totals["total"] += 1
 
             at = area_totals["total"] or 1
             area_rows.append({
@@ -2510,9 +2548,11 @@ def school_progress(request):
                 for area, stmt_ids in area_stmt_map.items():
                     for student in cmp_students:
                         for sid in stmt_ids:
-                            st = cmp_lookup.get((student.pk, sid), "NYA")
+                            st = cmp_lookup.get((student.pk, sid))
+                            if st is None:
+                                continue
                             ct2[st] += 1
-                        ct2["total"] += len(stmt_ids)
+                            ct2["total"] += 1
                 ctt = ct2["total"] or 1
                 cmp_class_data.append({
                     "class_group": cg,
@@ -2583,7 +2623,7 @@ def school_progress_export_excel(request):
         students_qs = students_qs.filter(year_group__in=[int(y) for y in yg_f])
 
     class_filter = request.GET.getlist("class_group")
-    classes = ClassGroup.objects.order_by("year_group", "name")
+    classes = year_classes_qs(request)
     if class_filter:
         classes = classes.filter(pk__in=[int(c) for c in class_filter])
 
@@ -2647,9 +2687,11 @@ def school_progress_export_excel(request):
         for area, stmt_ids in area_stmt_map.items():
             for student in students:
                 for sid in stmt_ids:
-                    st = status_lookup.get((student.pk, sid), "NYA")
+                    st = status_lookup.get((student.pk, sid))
+                    if st is None:
+                        continue
                     totals[st] += 1
-                totals["total"] += len(stmt_ids)
+                    totals["total"] += 1
 
         tt = totals["total"] or 1
         ws.append([
@@ -2697,7 +2739,7 @@ def school_progress_export_pdf(request):
         students_qs = students_qs.filter(phase__in=[int(p) for p in phases_f])
 
     class_filter = request.GET.getlist("class_group")
-    classes = ClassGroup.objects.order_by("year_group", "name")
+    classes = year_classes_qs(request)
     if class_filter:
         classes = classes.filter(pk__in=[int(c) for c in class_filter])
 

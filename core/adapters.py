@@ -44,6 +44,11 @@ class AssessAppSocialAdapter(DefaultSocialAccountAdapter):
     class assignments, marking history, etc. attached to one record.
     """
 
+    def is_open_for_signup(self, request, sociallogin):
+        # Password signup stays closed via ACCOUNT_SIGNUP_ENABLED, but
+        # Microsoft SSO must still be able to create/adopt staff users.
+        return True
+
     def pre_social_login(self, request, sociallogin):
         # Adopt an existing local user keyed by Arbor Staff ID, before
         # allauth creates a brand-new shadow user.

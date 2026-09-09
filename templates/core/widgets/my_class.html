@@ -3,7 +3,11 @@
 <div class="d-flex align-items-center justify-content-between mb-2">
     <span>
         {% if active_class %}
-            <strong>{{ active_class.name }}</strong>
+            <a href="{% url 'assessments:class_progress' active_class.pk %}"
+               class="text-decoration-none text-body"
+               title="View class progress">
+                <strong>{{ active_class.name }}</strong>
+            </a>
             {% if active_class.pathway_label %}
                 <small class="text-muted">· {{ active_class.pathway_label }}</small>
             {% endif %}
@@ -96,7 +100,11 @@
                     {% for row in pg.classes %}
                     <div class="list-group-item px-2 py-2 d-flex align-items-center">
                         <div class="me-auto">
-                            <strong>{{ row.cg.name }}</strong>
+                            <a href="{% url 'assessments:class_progress' row.cg.pk %}"
+                               class="text-decoration-none text-body"
+                               title="View class progress">
+                                <strong>{{ row.cg.name }}</strong>
+                            </a>
                             {% if row.cg.phase %}
                                 <small class="text-muted">· Phase {{ row.cg.phase }}</small>
                             {% endif %}
@@ -111,7 +119,7 @@
                     </div>
                     <div id="cls_{{ row.cg.pk }}" class="collapse">
                         <div class="ps-3 py-2">
-                            {% for s in row.cg.students.all %}
+                            {% for s in row.cg.active_students %}
                                 {% if s.is_active %}
                                 <a href="{% student_url s %}"
                                    class="d-block text-decoration-none text-body py-1">

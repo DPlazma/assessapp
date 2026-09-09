@@ -225,6 +225,34 @@
             </div>
             {% endif %}
 
+            <!-- Academic Year Selector -->
+            {% if all_academic_years %}
+            <div class="dropdown me-1">
+                <button class="btn btn-outline-light btn-sm dropdown-toggle" type="button"
+                        data-bs-toggle="dropdown" aria-expanded="false"
+                        title="Academic year">
+                    <i class="bi bi-calendar3 me-1"></i>
+                    <span class="d-none d-md-inline">{{ active_year.name|default:"Year" }}</span>
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    <li><span class="dropdown-header">Academic Year</span></li>
+                    {% for yr in all_academic_years %}
+                    <li>
+                        <form method="post" action="{% url 'core:switch_academic_year' %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="year_id" value="{{ yr.pk }}">
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button type="submit" class="dropdown-item{% if yr.pk == active_year.pk %} active{% endif %}">
+                                {{ yr.name }}
+                                {% if yr.is_current %}<span class="badge bg-success ms-1">Current</span>{% endif %}
+                            </button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+
             <!-- Notification Bell -->
             <div class="dropdown me-1">
                 <button class="btn btn-outline-light btn-sm position-relative"
