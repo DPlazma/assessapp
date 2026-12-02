@@ -78,10 +78,11 @@
             <thead>
                 <tr>
                     <th>Student</th>
-                    <th class="text-center" style="width:60px;">N</th>
-                    <th class="text-center" style="width:60px;">E</th>
-                    <th class="text-center" style="width:60px;">D</th>
-                    <th class="text-center" style="width:60px;">S</th>
+                    {% for code, label in status_choices %}
+                    <th class="text-center" style="width:60px;" title="{{ label }}">
+                        {% if status_choices|length == 2 and code == 'SEC' %}<i class="bi bi-check-lg"></i>{% else %}{{ label.0 }}{% endif %}
+                    </th>
+                    {% endfor %}
                 </tr>
             </thead>
             <tbody>
@@ -99,11 +100,11 @@
                                {% if current_record and current_record.status == code %}checked{% endif %}>
                         <label class="btn status-btn {% if current_record and current_record.status == code %}status-{{ code }}{% else %}btn-outline-secondary{% endif %}"
                                for="status_{{ student.pk }}_{{ code }}">
-                            {{ label.0 }}
+                            {% if status_choices|length == 2 and code == 'SEC' %}<i class="bi bi-check-lg"></i>{% else %}{{ label.0 }}{% endif %}
                         </label>
                         {% else %}
                         <span class="status-btn {% if current_record and current_record.status == code %}status-{{ code }}{% else %}btn-outline-secondary{% endif %}">
-                            {{ label.0 }}
+                            {% if status_choices|length == 2 and code == 'SEC' %}<i class="bi bi-check-lg"></i>{% else %}{{ label.0 }}{% endif %}
                         </span>
                         {% endif %}
                     </td>

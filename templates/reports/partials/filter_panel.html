@@ -69,7 +69,7 @@ Renders inside a collapsible card that submits via GET.
 
                     <div class="col-md-6 col-lg-3">
                         <div class="d-flex justify-content-between align-items-center mb-1">
-                            <label class="form-label fw-bold mb-0">Pathway</label>
+                            <label class="form-label fw-bold mb-0">{{ grouping_label|default:"Pathway" }}</label>
                             <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none cf-clear" data-target="cf-pathway">Clear</button>
                         </div>
                         <select name="pathway" id="cf-pathway" class="form-select form-select-sm cf-list" multiple size="6">
@@ -160,8 +160,11 @@ Renders inside a collapsible card that submits via GET.
                     </div>
 
                     <div class="col-md-6 col-lg-3">
-                        <label class="form-label fw-bold">Level</label>
-                        <select name="level" class="form-select form-select-sm" multiple size="6">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label fw-bold mb-0">Level</label>
+                            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none cf-clear" data-target="cf-level">Clear</button>
+                        </div>
+                        <select name="level" id="cf-level" class="form-select form-select-sm" multiple size="6">
                             {% for level in filter_options.levels %}
                             <option value="{{ level }}" {% if level in active_filters.level %}selected{% endif %}>{{ level }}</option>
                             {% endfor %}
@@ -281,15 +284,17 @@ Renders inside a collapsible card that submits via GET.
         ]);
     }
 
-    // Group 2 — curriculum lists (Subject / Framework / Topic).
+    // Group 2 — curriculum lists (Subject / Framework / Topic / Level).
     var subjectEl = document.getElementById("cf-subject");
     var frameworkEl = document.getElementById("cf-framework");
     var topicEl = document.getElementById("cf-topic");
-    if (subjectEl && frameworkEl && topicEl) {
+    var levelEl = document.getElementById("cf-level");
+    if (subjectEl && frameworkEl && topicEl && levelEl) {
         setupCrossFilter(parseJSON("cohort-area-data") || [], [
             { sel: subjectEl, key: "s" },
             { sel: frameworkEl, key: "f" },
             { sel: topicEl, key: "t" },
+            { sel: levelEl, key: "l" },
         ]);
     }
 

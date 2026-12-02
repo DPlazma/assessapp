@@ -79,6 +79,10 @@ def ai_chat(prompt, *, max_tokens=2000, timeout=60, system=None):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read())
+    except TimeoutError:
+        return "", (
+            f"AI timed out after {timeout}s. The model may be busy — try again in a moment."
+        )
     except urllib.error.HTTPError as e:
         detail = ""
         try:
@@ -87,9 +91,20 @@ def ai_chat(prompt, *, max_tokens=2000, timeout=60, system=None):
             pass
         return "", f"HTTP {e.code}: {detail}"
     except urllib.error.URLError as e:
-        return "", f"Connection failed: {e.reason}"
+        reason = getattr(e, "reason", e)
+        reason_s = str(reason)
+        if "timed out" in reason_s.lower() or isinstance(reason, TimeoutError):
+            return "", (
+                f"AI timed out after {timeout}s. The model may be busy — try again in a moment."
+            )
+        return "", f"Connection failed: {reason}"
     except Exception as e:
-        return "", str(e)[:200]
+        msg = str(e)[:200]
+        if "timed out" in msg.lower():
+            return "", (
+                f"AI timed out after {timeout}s. The model may be busy — try again in a moment."
+            )
+        return "", msg
 
     # ── Parse response ───────────────────────────────────────────
     reply = ""

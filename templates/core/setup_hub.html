@@ -3,7 +3,49 @@
 {% block title %}Setup — AssessApp{% endblock %}
 
 {% block content %}
-<h4 class="mb-4"><i class="bi bi-gear me-2"></i>Setup</h4>
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+        <h4 class="mb-0"><i class="bi bi-gear me-2"></i>Setup</h4>
+        <p class="text-muted small mb-0">Configure {{ school_name }} for assessment, staff, and integrations.</p>
+    </div>
+</div>
+
+{% if show_onboarding %}
+<div class="card border-primary mb-4 shadow-sm">
+    <div class="card-header bg-primary text-white d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <div>
+            <strong><i class="bi bi-list-check me-1"></i>First-run checklist</strong>
+            <span class="ms-2 opacity-75">{{ checklist_done }} / {{ checklist_total }} complete</span>
+        </div>
+        <form method="post" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="dismiss_onboarding">
+            <button type="submit" class="btn btn-sm btn-light">Dismiss</button>
+        </form>
+    </div>
+    <div class="list-group list-group-flush">
+        {% for item in checklist %}
+        <a href="{% url item.url_name %}"
+           class="list-group-item list-group-item-action d-flex align-items-center gap-2">
+            {% if item.done %}
+            <i class="bi bi-check-circle-fill text-success"></i>
+            {% else %}
+            <i class="bi bi-circle text-muted"></i>
+            {% endif %}
+            <span class="{% if item.done %}text-muted text-decoration-line-through{% endif %}">{{ item.label }}</span>
+        </a>
+        {% endfor %}
+    </div>
+    <div class="card-footer small text-muted">
+        Supported stack: ladder or tick frameworks
+        {% if school.uses_microsoft_sso %}· Microsoft SSO{% endif %}
+        {% if school.uses_arbor %}· Arbor{% else %}· CSV import (no Arbor){% endif %}
+        {% if school.uses_mapp %}· MAPP{% endif %}
+        · optional EHCP / evidence / EOY writer.
+        See <code>docs/ONBOARDING.md</code> and <code>docs/SUPPORTED_STACK.md</code>.
+    </div>
+</div>
+{% endif %}
 
 <div class="row g-3">
     {% for s in sections %}

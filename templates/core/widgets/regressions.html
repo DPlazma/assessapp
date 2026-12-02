@@ -1,0 +1,47 @@
+{# Students with a downward mark change in the last 30 days #}
+{% with rows=widget.extra_context.regressions %}
+{% if rows %}
+<div class="small text-muted mb-2">Last 30 days · most recent drop per student</div>
+<div class="list-group list-group-flush">
+    {% for row in rows %}
+    <a class="list-group-item list-group-item-action px-0 py-2"
+       href="{% url 'students:progress' row.record.student_id %}">
+        <div class="d-flex align-items-start gap-2">
+            <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                <span class="badge status-{{ row.prev_status }}" style="min-width:1.4rem;font-size:0.7rem;">
+                    {{ row.prev_status.0 }}
+                </span>
+                <i class="bi bi-arrow-right text-danger" style="font-size:0.7rem;"></i>
+                <span class="badge status-{{ row.record.status }}" style="min-width:1.4rem;font-size:0.7rem;">
+                    {{ row.record.get_status_display.0 }}
+                </span>
+            </div>
+            <div class="flex-grow-1 min-w-0">
+                <div class="small text-truncate">
+                    <strong>{{ row.record.student.full_name }}</strong>
+                    {% if row.record.student.class_group %}
+                    <span class="text-muted">· {{ row.record.student.class_group.name }}</span>
+                    {% endif %}
+                </div>
+                <div class="text-muted" style="font-size:0.7rem;">
+                    {{ row.subject }}
+                    · {{ row.who }}
+                    {% if row.when %} · {{ row.when|timesince }} ago{% endif %}
+                </div>
+                {% if row.statement %}
+                <div class="text-muted text-truncate mt-1" style="font-size:0.7rem;" title="{{ row.statement }}">
+                    {{ row.statement|truncatechars:100 }}
+                </div>
+                {% endif %}
+            </div>
+        </div>
+    </a>
+    {% endfor %}
+</div>
+{% else %}
+<div class="text-center text-muted py-3">
+    <i class="bi bi-check-circle text-success" style="font-size: 2rem;"></i>
+    <p class="small mb-0 mt-2">No regressions recorded recently.</p>
+</div>
+{% endif %}
+{% endwith %}

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}EOY Reports — AssessApp{% endblock %}
+{% block breadcrumb %}
+<nav aria-label="breadcrumb" class="container-fluid pt-2">
+    <ol class="breadcrumb mb-0 small">
+        <li class="breadcrumb-item"><a href="{% url 'core:dashboard' %}"><i class="bi bi-house-door"></i></a></li>
+        <li class="breadcrumb-item active">EOY Reports</li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+{% include "writer/_author_nav.html" %}
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+        <h4 class="mb-0"><i class="bi bi-journal-richtext me-2"></i>End of Year Reports</h4>
+        {% if year %}<p class="text-muted mb-0 small">Academic year: {{ year.name }}</p>{% endif %}
+    </div>
+    <a href="{% url 'writer:draft_new' %}" class="btn btn-primary btn-sm">
+        <i class="bi bi-plus-lg me-1"></i>New report
+    </a>
+</div>
+
+{% if reports %}
+<div class="table-responsive">
+    <table class="table table-hover align-middle">
+        <thead>
+            <tr>
+                <th>Student</th>
+                <th>Class</th>
+                <th>Title</th>
+                <th>Status</th>
+                <th>Updated</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in reports %}
+            <tr>
+                <td>{{ r.student.full_name }}</td>
+                <td>{{ r.student.class_group|default:"—" }}</td>
+                <td>{{ r.title }}</td>
+                <td>
+                    {% if r.status == "approved" %}
+                    <span class="badge text-bg-success">Approved</span>
+                    {% elif r.status == "submitted" %}
+                    <span class="badge text-bg-primary">Submitted</span>
+                    {% elif r.status == "returned" %}
+                    <span class="badge text-bg-warning text-dark">Returned</span>
+                    {% else %}
+                    <span class="badge text-bg-secondary">Draft</span>
+                    {% endif %}
+                </td>
+                <td class="small text-muted">{{ r.updated_at|date:"d M Y H:i" }}</td>
+                <td class="text-end">
+                    <a href="{% url 'writer:draft_edit' r.pk %}" class="btn btn-sm btn-outline-primary">Open</a>
+                    <a href="{% url 'writer:draft_pdf' r.pk %}" class="btn btn-sm btn-outline-secondary">PDF</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="text-center text-muted py-5">
+    <p class="mb-3">No EOY reports for this year yet.</p>
+    <a href="{% url 'writer:draft_new' %}" class="btn btn-primary">
+        <i class="bi bi-plus-lg me-1"></i>Create the first report
+    </a>
+</div>
+{% endif %}
+{% endblock %}

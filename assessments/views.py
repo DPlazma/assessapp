@@ -24,6 +24,8 @@ from .models import (
     AssessmentSnapshot,
     FrameworkAssignment,
     PersonalisedFramework,
+    FrameworkGuideSection,
+    FrameworkAttachment,
 )
 
 MAPP_FRAMEWORK_NAME = "MAPP (Mapping and Assessing Personal Progress)"
@@ -71,9 +73,9 @@ def my_subjects(request):
     if not profile or not profile.is_subject_lead:
         return redirect("core:dashboard")
 
-    from students.models import PATHWAY_CHOICES
+    from students.models import get_pathway_choices
 
-    pathway_label = dict(PATHWAY_CHOICES)
+    pathway_label = dict(get_pathway_choices(enabled_only=False))
 
     lead_subjects = Subject.objects.filter(
         leads__user=request.user, is_active=True
@@ -168,8 +170,8 @@ def student_subjects(request, student_id):
             })
 
     # ── Subjects from assigned frameworks' assessment areas ──
+    # Include inactive subjects when their framework is assigned (e.g. EYFS).
     subjects = Subject.objects.filter(
-        is_active=True,
         assessment_areas__framework_id__in=seen_fw_ids,
     ).distinct().order_by("order", "name")
 
@@ -187,11 +189,12 @@ def student_subjects(request, student_id):
     ehcp_targets = EHCPTarget.objects.filter(student=student).order_by("-created_at")[:5]
     ehcp_total = EHCPTarget.objects.filter(student=student).count()
 
-    # ── MAPP summary (only if MAPP framework is assigned to this student) ──
+    # ── MAPP summary (only if enabled for this school + framework assigned) ──
     mapp_config = None
     mapp_priorities = []
     has_mapp = False
-    _mapp_cfg = MAPPConfig.get_active()
+    from core.models import SchoolSettings
+    _mapp_cfg = MAPPConfig.get_active() if SchoolSettings.load().uses_mapp else None
     if _mapp_cfg:
         # Check if the MAPP framework is actually assigned to this student
         from assessments.views import MAPP_FRAMEWORK_NAME
@@ -262,12 +265,14 @@ def assess_student(request, student_id, subject_id):
     if assigned_fw_ids:
         areas = AssessmentArea.objects.filter(
             subject=subject, framework_id__in=assigned_fw_ids
-        ).prefetch_related("statements", "sub_areas__statements")
+        ).select_related("framework").prefetch_related("statements", "sub_areas__statements")
         frameworks = AssessmentFramework.objects.filter(
             pk__in=assigned_fw_ids, areas__subject=subject
         ).distinct()
     else:
-        areas = AssessmentArea.objects.filter(subject=subject).prefetch_related(
+        areas = AssessmentArea.objects.filter(subject=subject).select_related(
+            "framework"
+        ).prefetch_related(
             "statements", "sub_areas__statements"
         )
         frameworks = AssessmentFramework.objects.filter(
@@ -279,29 +284,29 @@ def assess_student(request, student_id, subject_id):
     if framework_id:
         areas = areas.filter(framework_id=framework_id)
 
-    # ── Per-student personalisation ──
-    # Look up which statements have been personalised for this student.
-    personalised_stmt_ids = None  # None means "show everything"
+    # ── Per-student personalisation (scoped per framework) ──
+    # Selecting EYFS statements must not hide English/Maths statements.
     pf_qs = PersonalisedFramework.objects.filter(student=student)
     if framework_id:
         pf_qs = pf_qs.filter(framework_id=framework_id)
-    pf_list = list(pf_qs.prefetch_related("statements"))
-    if pf_list:
-        personalised_stmt_ids = set()
-        for pf in pf_list:
-            stmt_ids = set(pf.statements.values_list("pk", flat=True))
-            if stmt_ids:
-                personalised_stmt_ids |= stmt_ids
-        # If all personalisations had empty selections, treat as "show all"
-        if not personalised_stmt_ids:
-            personalised_stmt_ids = None
+    personalised_by_fw = {}
+    for pf in pf_qs.prefetch_related("statements"):
+        stmt_ids = set(pf.statements.values_list("pk", flat=True))
+        if stmt_ids:
+            personalised_by_fw[pf.framework_id] = stmt_ids
+
+    def _stmt_visible(area, statement):
+        selected = personalised_by_fw.get(area.framework_id)
+        if selected is None:
+            return True
+        return statement.pk in selected
 
     # Get latest assessment for each visible statement
     areas = list(areas)  # evaluate once for stats + template reuse
     assessment_map = {}
     for area in areas:
         for statement in area.statements.all():
-            if personalised_stmt_ids is not None and statement.pk not in personalised_stmt_ids:
+            if not _stmt_visible(area, statement):
                 continue
             latest = (
                 AssessmentRecord.objects.filter(student=student, statement=statement)
@@ -312,14 +317,16 @@ def assess_student(request, student_id, subject_id):
 
     # ── Compute NEDS counters per area and sub-area ──
     for area in areas:
+        area.status_choices = area.framework.get_status_choices()
         counts = {'NYA': 0, 'EME': 0, 'DEV': 0, 'SEC': 0, 'total': 0}
         for stmt in area.statements.all():
-            if personalised_stmt_ids is not None and stmt.pk not in personalised_stmt_ids:
+            if not _stmt_visible(area, stmt):
                 continue
             counts['total'] += 1
             rec = assessment_map.get(stmt.pk)
             st = rec.status if rec else 'NYA'
             counts[st] += 1
+        area.neds_counts = counts
         area.neds_n = counts['NYA']
         area.neds_e = counts['EME']
         area.neds_d = counts['DEV']
@@ -328,12 +335,13 @@ def assess_student(request, student_id, subject_id):
         for sub in area.sub_areas.all():
             sc = {'NYA': 0, 'EME': 0, 'DEV': 0, 'SEC': 0, 'total': 0}
             for stmt in sub.statements.all():
-                if personalised_stmt_ids is not None and stmt.pk not in personalised_stmt_ids:
+                if not _stmt_visible(area, stmt):
                     continue
                 sc['total'] += 1
                 rec = assessment_map.get(stmt.pk)
                 st = rec.status if rec else 'NYA'
                 sc[st] += 1
+            sub.neds_counts = sc
             sub.neds_n = sc['NYA']
             sub.neds_e = sc['EME']
             sub.neds_d = sc['DEV']
@@ -362,8 +370,8 @@ def assess_student(request, student_id, subject_id):
         "can_assess": can_assess,
         "frameworks": frameworks,
         "selected_framework": framework_id,
+        # Default; per-area overrides via area.status_choices in the template
         "status_choices": AssessmentRecord.STATUS_CHOICES,
-        "personalised_stmt_ids": personalised_stmt_ids,
         "ai_available": _ai_available(),
         "cohort_options": cohort_options,
         "ehcp_outcomes": EHCPOutcome.objects.all(),
@@ -589,30 +597,92 @@ def ai_save_suggestions(request, student_id, subject_id):
 def record_assessment(request, student_id, statement_id):
     """HTMX endpoint: record/update an assessment for a student+statement."""
     student = get_object_or_404(Student, pk=student_id)
-    statement = get_object_or_404(AssessmentStatement, pk=statement_id)
+    statement = get_object_or_404(
+        AssessmentStatement.objects.select_related("area__framework", "area__subject"),
+        pk=statement_id,
+    )
     subject = statement.area.subject
 
     if not _can_assess_student(request.user, student, subject):
         return HttpResponse("Not authorised to assess this student", status=403)
 
     status = request.POST.get("status", "NYA")
-    notes = request.POST.get("notes", "")
+    if status not in dict(AssessmentRecord.STATUS_CHOICES):
+        status = "NYA"
 
-    record = AssessmentRecord.objects.create(
+    # Status clicks never overwrite comments — only save_assessment_comment does.
+    # Ignore obsolete system autofill text so it doesn't keep propagating.
+    _SYSTEM_NOTES = {"Updated from cohort report.", "Imported from historic spreadsheet."}
+    latest = (
+        AssessmentRecord.objects.filter(student=student, statement=statement)
+        .order_by("-assessed_date", "-created_at")
+        .first()
+    )
+    notes = (latest.notes or "").strip() if latest else ""
+    if notes in _SYSTEM_NOTES:
+        notes = ""
+
+    record, _created = AssessmentRecord.upsert_status(
         student=student,
         statement=statement,
         status=status,
-        assessed_by=request.user,
-        assessed_date=timezone.now().date(),
+        user=request.user,
         notes=notes,
     )
 
-    # Return updated status badge via HTMX
     context = {
         "record": record,
         "statement": statement,
         "student": student,
-        "status_choices": AssessmentRecord.STATUS_CHOICES,
+        "status_choices": statement.area.framework.get_status_choices(),
+        "can_assess": True,
+        "show_notes": bool(notes),
+    }
+    return render(request, "assessments/partials/status_badge.html", context)
+
+
+@login_required
+@require_POST
+def save_assessment_comment(request, student_id, statement_id):
+    """HTMX: save/update the comment on the latest assessment mark."""
+    student = get_object_or_404(Student, pk=student_id)
+    statement = get_object_or_404(
+        AssessmentStatement.objects.select_related("area__framework", "area__subject"),
+        pk=statement_id,
+    )
+    subject = statement.area.subject
+
+    if not _can_assess_student(request.user, student, subject):
+        return HttpResponse("Not authorised to assess this student", status=403)
+
+    notes = (request.POST.get("notes") or "").strip()
+    latest = (
+        AssessmentRecord.objects.filter(student=student, statement=statement)
+        .order_by("-assessed_date", "-created_at")
+        .first()
+    )
+    if latest:
+        latest.notes = notes
+        latest.save(update_fields=["notes"])
+        record = latest
+    else:
+        # Comment without a mark yet — store against NYA so context isn't lost
+        record = AssessmentRecord.objects.create(
+            student=student,
+            statement=statement,
+            status="NYA",
+            assessed_by=request.user,
+            assessed_date=timezone.now().date(),
+            notes=notes,
+        )
+
+    context = {
+        "record": record,
+        "statement": statement,
+        "student": student,
+        "status_choices": statement.area.framework.get_status_choices(),
+        "can_assess": True,
+        "show_notes": True,
     }
     return render(request, "assessments/partials/status_badge.html", context)
 
@@ -621,7 +691,10 @@ def record_assessment(request, student_id, statement_id):
 def bulk_assess(request, class_id, statement_id):
     """Bulk assessment: mark multiple students against one statement."""
     class_group = get_object_or_404(ClassGroup, pk=class_id)
-    statement = get_object_or_404(AssessmentStatement, pk=statement_id)
+    statement = get_object_or_404(
+        AssessmentStatement.objects.select_related("area__framework", "area__subject", "sub_area"),
+        pk=statement_id,
+    )
     area = statement.area
     students = class_group.students.filter(is_active=True).order_by(
         "last_name", "first_name"
@@ -660,11 +733,11 @@ def bulk_assess(request, class_id, statement_id):
         for student in students:
             new_status = request.POST.get(f"status_{student.pk}")
             if new_status and new_status in dict(AssessmentRecord.STATUS_CHOICES):
-                AssessmentRecord.objects.create(
+                AssessmentRecord.upsert_status(
                     student=student,
                     statement=statement,
                     status=new_status,
-                    assessed_by=request.user,
+                    user=request.user,
                     assessed_date=today,
                 )
         messages.success(request, "Bulk assessment saved.")
@@ -684,7 +757,7 @@ def bulk_assess(request, class_id, statement_id):
         "students": students,
         "student_statuses": student_statuses,
         "can_assess": can_assess,
-        "status_choices": AssessmentRecord.STATUS_CHOICES,
+        "status_choices": area.framework.get_status_choices(),
         "all_statements": all_statements,
         "current_idx": current_idx,
         "total_statements": len(all_statements),
@@ -705,6 +778,12 @@ def manage_statements(request):
     return render(request, "assessments/manage_statements.html", context)
 
 
+def _framework_mode_from_post(request):
+    mode = (request.POST.get("assessment_mode") or "").strip()
+    allowed = {c[0] for c in AssessmentFramework.ASSESSMENT_MODE_CHOICES}
+    return mode if mode in allowed else AssessmentFramework.MODE_LADDER
+
+
 @login_required
 @slt_or_subject_lead_required
 def create_framework(request):
@@ -714,7 +793,15 @@ def create_framework(request):
         description = request.POST.get("description", "").strip()
         if name:
             framework, created = AssessmentFramework.objects.get_or_create(
-                name=name, defaults={"description": description}
+                name=name,
+                defaults={
+                    "description": description,
+                    "assessment_mode": _framework_mode_from_post(request),
+                    "label_nya": request.POST.get("label_nya", "").strip(),
+                    "label_eme": request.POST.get("label_eme", "").strip(),
+                    "label_dev": request.POST.get("label_dev", "").strip(),
+                    "label_sec": request.POST.get("label_sec", "").strip(),
+                },
             )
             if created:
                 messages.success(request, f'Framework "{name}" created.')
@@ -724,7 +811,12 @@ def create_framework(request):
                 return redirect("assessments:framework_detail", framework_id=framework.pk)
         messages.error(request, "Framework name is required.")
 
-    return render(request, "assessments/framework_form.html", {"editing": False})
+    return render(request, "assessments/framework_form.html", {
+        "editing": False,
+        "default_labels": AssessmentFramework.DEFAULT_STATUS_LABELS,
+        "tick_labels": AssessmentFramework.DEFAULT_TICK_LABELS,
+        "mode_choices": AssessmentFramework.ASSESSMENT_MODE_CHOICES,
+    })
 
 
 @login_required
@@ -739,6 +831,11 @@ def edit_framework(request, framework_id):
         if name:
             framework.name = name
             framework.description = description
+            framework.assessment_mode = _framework_mode_from_post(request)
+            framework.label_nya = request.POST.get("label_nya", "").strip()
+            framework.label_eme = request.POST.get("label_eme", "").strip()
+            framework.label_dev = request.POST.get("label_dev", "").strip()
+            framework.label_sec = request.POST.get("label_sec", "").strip()
             framework.save()
             messages.success(request, f'Framework "{name}" updated.')
             return redirect("assessments:framework_detail", framework_id=framework.pk)
@@ -747,6 +844,9 @@ def edit_framework(request, framework_id):
     return render(request, "assessments/framework_form.html", {
         "editing": True,
         "framework": framework,
+        "default_labels": AssessmentFramework.DEFAULT_STATUS_LABELS,
+        "tick_labels": AssessmentFramework.DEFAULT_TICK_LABELS,
+        "mode_choices": AssessmentFramework.ASSESSMENT_MODE_CHOICES,
     })
 
 
@@ -921,12 +1021,31 @@ def manage_sub_areas(request, area_id):
     return render(request, "assessments/manage_sub_areas.html", context)
 
 
+def _parse_pasted_statements(raw):
+    """Split pasted text into statement lines (one per non-empty line).
+
+    Strips common list prefixes such as ``1.``, ``1)``, ``-``, ``*``, ``•``.
+    """
+    import re
+
+    lines = []
+    for line in (raw or "").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        text = re.sub(r"^(?:[-*•]+|\d+[.)])\s+", "", text).strip()
+        if text:
+            lines.append(text)
+    return lines
+
+
 @login_required
 @slt_or_subject_lead_required
 def edit_area_statements(request, area_id):
     """Add/edit/reorder statements for an assessment area."""
     area = get_object_or_404(AssessmentArea, pk=area_id)
     sub_areas = area.sub_areas.all()
+    bulk_preview = None
 
     if request.method == "POST":
         action = request.POST.get("action")
@@ -938,20 +1057,77 @@ def edit_area_statements(request, area_id):
             if sub_area_id:
                 sub_area = SubArea.objects.filter(pk=sub_area_id, area=area).first()
             if text:
-                qs = area.statements.filter(sub_area=sub_area) if sub_area else area.statements.filter(sub_area__isnull=True)
-                max_order = qs.aggregate(
-                    max_order=models.Max("order")
-                )["max_order"] or 0
+                qs = (
+                    area.statements.filter(sub_area=sub_area)
+                    if sub_area
+                    else area.statements.filter(sub_area__isnull=True)
+                )
+                max_order = qs.aggregate(max_order=models.Max("order"))["max_order"] or 0
                 AssessmentStatement.objects.create(
                     area=area, sub_area=sub_area, statement_text=text, order=max_order + 1
                 )
                 messages.success(request, "Statement added.")
+            return redirect("assessments:edit_area_statements", area_id=area_id)
+
+        elif action == "bulk_preview":
+            raw = request.POST.get("bulk_text", "")
+            sub_area_id = (request.POST.get("sub_area_id") or "").strip()
+            sub_area = None
+            if sub_area_id:
+                sub_area = SubArea.objects.filter(pk=sub_area_id, area=area).first()
+            lines = _parse_pasted_statements(raw)
+            if not lines:
+                messages.warning(request, "No statements found — paste one statement per line.")
+                return redirect("assessments:edit_area_statements", area_id=area_id)
+            bulk_preview = {
+                "sub_area_key": str(sub_area.pk) if sub_area else "",
+                "sub_area": sub_area,
+                "lines": lines,
+            }
+            # Fall through to render with preview (no redirect)
+
+        elif action == "bulk_confirm":
+            sub_area_id = (request.POST.get("sub_area_id") or "").strip()
+            sub_area = None
+            if sub_area_id:
+                sub_area = SubArea.objects.filter(pk=sub_area_id, area=area).first()
+            lines = [
+                t.strip()
+                for t in request.POST.getlist("statement_texts")
+                if t and t.strip()
+            ]
+            if not lines:
+                messages.warning(request, "Nothing to add — all lines were empty.")
+                return redirect("assessments:edit_area_statements", area_id=area_id)
+            qs = (
+                area.statements.filter(sub_area=sub_area)
+                if sub_area
+                else area.statements.filter(sub_area__isnull=True)
+            )
+            max_order = qs.aggregate(max_order=models.Max("order"))["max_order"] or 0
+            created = [
+                AssessmentStatement(
+                    area=area,
+                    sub_area=sub_area,
+                    statement_text=text,
+                    order=max_order + i,
+                )
+                for i, text in enumerate(lines, start=1)
+            ]
+            AssessmentStatement.objects.bulk_create(created)
+            label = sub_area.name if sub_area else area.name
+            messages.success(
+                request,
+                f"Added {len(created)} statement{'s' if len(created) != 1 else ''} to {label}.",
+            )
+            return redirect("assessments:edit_area_statements", area_id=area_id)
 
         elif action == "delete":
             stmt_id = request.POST.get("statement_id")
             if stmt_id:
                 area.statements.filter(pk=stmt_id).delete()
                 messages.success(request, "Statement deleted.")
+            return redirect("assessments:edit_area_statements", area_id=area_id)
 
         elif action == "update":
             stmt_id = request.POST.get("statement_id")
@@ -959,6 +1135,7 @@ def edit_area_statements(request, area_id):
             if stmt_id and text:
                 area.statements.filter(pk=stmt_id).update(statement_text=text)
                 messages.success(request, "Statement updated.")
+            return redirect("assessments:edit_area_statements", area_id=area_id)
 
         elif action == "move":
             stmt_id = request.POST.get("statement_id")
@@ -967,15 +1144,20 @@ def edit_area_statements(request, area_id):
                 stmt = area.statements.filter(pk=stmt_id).first()
                 if stmt:
                     if target_sub_area_id:
-                        target_sub = SubArea.objects.filter(pk=target_sub_area_id, area=area).first()
+                        target_sub = SubArea.objects.filter(
+                            pk=target_sub_area_id, area=area
+                        ).first()
                         if target_sub:
                             stmt.sub_area = target_sub
                             stmt.save(update_fields=["sub_area"])
-                            messages.success(request, f"Statement moved to {target_sub.name}.")
+                            messages.success(
+                                request, f"Statement moved to {target_sub.name}."
+                            )
                     else:
                         stmt.sub_area = None
                         stmt.save(update_fields=["sub_area"])
                         messages.success(request, "Statement moved to ungrouped.")
+            return redirect("assessments:edit_area_statements", area_id=area_id)
 
         elif action == "reorder":
             stmt_id = request.POST.get("statement_id")
@@ -992,28 +1174,35 @@ def edit_area_statements(request, area_id):
                     for i, s in enumerate(siblings, start=1):
                         if s.order != i:
                             AssessmentStatement.objects.filter(pk=s.pk).update(order=i)
+            return redirect("assessments:edit_area_statements", area_id=area_id)
 
-        return redirect("assessments:edit_area_statements", area_id=area_id)
+        else:
+            return redirect("assessments:edit_area_statements", area_id=area_id)
 
     statements = area.statements.all()
-    # Group statements by sub_area for display
     grouped_statements = []
     if sub_areas.exists():
         for sa in sub_areas:
             grouped_statements.append({
                 "sub_area": sa,
+                "sub_area_key": str(sa.pk),
                 "statements": statements.filter(sub_area=sa),
             })
-        # Also include any statements not assigned to a sub_area
         ungrouped = statements.filter(sub_area__isnull=True)
-        if ungrouped.exists():
+        show_ungrouped = (
+            ungrouped.exists()
+            or (bulk_preview is not None and bulk_preview["sub_area_key"] == "")
+        )
+        if show_ungrouped:
             grouped_statements.insert(0, {
                 "sub_area": None,
+                "sub_area_key": "",
                 "statements": ungrouped,
             })
     else:
         grouped_statements.append({
             "sub_area": None,
+            "sub_area_key": "",
             "statements": statements,
         })
 
@@ -1022,6 +1211,7 @@ def edit_area_statements(request, area_id):
         "statements": statements,
         "sub_areas": sub_areas,
         "grouped_statements": grouped_statements,
+        "bulk_preview": bulk_preview,
     }
     return render(request, "assessments/edit_area_statements.html", context)
 
@@ -1199,17 +1389,18 @@ def create_snapshot(request):
 def framework_hub(request):
     """Central frameworks landing page — browse, search, create."""
     from evidence.models import MAPPConfig
+    from core.models import SchoolSettings
 
-    # Ensure MAPP appears as a framework if a MAPP config exists
-    mapp_config = MAPPConfig.get_active()
+    # Ensure MAPP appears as a framework only when the school enables it
+    mapp_config = MAPPConfig.get_active() if SchoolSettings.load().uses_mapp else None
     if mapp_config:
         AssessmentFramework.objects.get_or_create(
             name=MAPP_FRAMEWORK_NAME,
             defaults={
                 "description": (
-                    "Mapping and Assessing Personal Progress — tracks "
-                    "learning priorities across customisable dimensions "
-                    f"({mapp_config.name}, scale {mapp_config.scale_min}–{mapp_config.scale_max})."
+                    "EHCP progress tool (MAPP) — learning priorities on a CSD-style scale "
+                    f"({mapp_config.name}, {mapp_config.scale_min}–{mapp_config.scale_max}). "
+                    "Not a statement mark scheme; use ladder/tick frameworks for that."
                 ),
             },
         )
@@ -1307,6 +1498,183 @@ def framework_detail(request, framework_id):
             context["mapp_dimensions"] = mapp_config.dimension_configs.all()
 
     return render(request, "assessments/framework_detail.html", context)
+
+
+def _can_edit_framework_guide(user):
+    profile = getattr(user, "staffprofile", None)
+    return bool(profile and (profile.is_slt or profile.is_subject_lead))
+
+
+@login_required
+def framework_guide(request, framework_id):
+    """Teacher-facing guide: understanding, key activities, attachments."""
+    framework = get_object_or_404(
+        AssessmentFramework.objects.prefetch_related(
+            "guide_sections", "guide_attachments"
+        ),
+        pk=framework_id,
+        is_active=True,
+    )
+    sections = list(framework.guide_sections.all())
+    attachments = list(framework.guide_attachments.all())
+    return render(
+        request,
+        "assessments/framework_guide.html",
+        {
+            "framework": framework,
+            "sections": sections,
+            "attachments": attachments,
+            "can_edit_guide": _can_edit_framework_guide(request.user),
+        },
+    )
+
+
+@login_required
+@slt_or_subject_lead_required
+def framework_guide_edit(request, framework_id):
+    """SLT / subject lead editor for guide sections and attachments."""
+    framework = get_object_or_404(AssessmentFramework, pk=framework_id)
+
+    if request.method == "POST":
+        action = request.POST.get("action", "").strip()
+
+        if action == "add_section":
+            title = request.POST.get("title", "").strip()
+            body = request.POST.get("body", "").strip()
+            if not title:
+                messages.error(request, "Section title is required.")
+            else:
+                next_order = (
+                    framework.guide_sections.aggregate(
+                        m=models.Max("order")
+                    )["m"]
+                    or 0
+                ) + 1
+                FrameworkGuideSection.objects.create(
+                    framework=framework,
+                    title=title,
+                    body=body,
+                    order=next_order,
+                )
+                messages.success(request, "Section added.")
+
+        elif action == "update_section":
+            section = get_object_or_404(
+                FrameworkGuideSection, pk=request.POST.get("section_id"),
+                framework=framework,
+            )
+            title = request.POST.get("title", "").strip()
+            body = request.POST.get("body", "").strip()
+            if not title:
+                messages.error(request, "Section title is required.")
+            else:
+                section.title = title
+                section.body = body
+                section.save(update_fields=["title", "body"])
+                messages.success(request, "Section updated.")
+
+        elif action == "delete_section":
+            section = get_object_or_404(
+                FrameworkGuideSection, pk=request.POST.get("section_id"),
+                framework=framework,
+            )
+            section.delete()
+            messages.success(request, "Section deleted.")
+
+        elif action == "move_section":
+            section = get_object_or_404(
+                FrameworkGuideSection, pk=request.POST.get("section_id"),
+                framework=framework,
+            )
+            direction = request.POST.get("direction")
+            siblings = list(framework.guide_sections.order_by("order", "pk"))
+            try:
+                idx = next(i for i, s in enumerate(siblings) if s.pk == section.pk)
+            except StopIteration:
+                idx = -1
+            swap_with = None
+            if direction == "up" and idx > 0:
+                swap_with = siblings[idx - 1]
+            elif direction == "down" and 0 <= idx < len(siblings) - 1:
+                swap_with = siblings[idx + 1]
+            if swap_with:
+                section.order, swap_with.order = swap_with.order, section.order
+                # Ensure distinct orders if they were equal
+                if section.order == swap_with.order:
+                    section.order = idx - 1 if direction == "up" else idx + 1
+                    swap_with.order = idx
+                section.save(update_fields=["order"])
+                swap_with.save(update_fields=["order"])
+                messages.success(request, "Section order updated.")
+
+        elif action == "seed_defaults":
+            if not framework.guide_sections.exists():
+                defaults = [
+                    ("Understanding", ""),
+                    ("Key activities", ""),
+                    ("Assessment notes", ""),
+                ]
+                for i, (title, body) in enumerate(defaults, start=1):
+                    FrameworkGuideSection.objects.create(
+                        framework=framework,
+                        title=title,
+                        body=body,
+                        order=i,
+                    )
+                messages.success(request, "Starter sections added — fill them in below.")
+            else:
+                messages.info(request, "This guide already has sections.")
+
+        elif action == "add_attachment":
+            title = request.POST.get("title", "").strip()
+            upload = request.FILES.get("file")
+            if not upload:
+                messages.error(request, "Choose a file to upload.")
+            else:
+                if not title:
+                    title = upload.name
+                next_order = (
+                    framework.guide_attachments.aggregate(
+                        m=models.Max("order")
+                    )["m"]
+                    or 0
+                ) + 1
+                FrameworkAttachment.objects.create(
+                    framework=framework,
+                    title=title,
+                    file=upload,
+                    original_filename=upload.name,
+                    uploaded_by=request.user,
+                    order=next_order,
+                )
+                messages.success(request, "Attachment uploaded.")
+
+        elif action == "delete_attachment":
+            att = get_object_or_404(
+                FrameworkAttachment, pk=request.POST.get("attachment_id"),
+                framework=framework,
+            )
+            if att.file:
+                att.file.delete(save=False)
+            att.delete()
+            messages.success(request, "Attachment removed.")
+
+        else:
+            messages.error(request, "Unknown action.")
+
+        return redirect("assessments:framework_guide_edit", framework_id=framework.pk)
+
+    sections = list(framework.guide_sections.all())
+    attachments = list(framework.guide_attachments.all())
+    return render(
+        request,
+        "assessments/framework_guide_edit.html",
+        {
+            "framework": framework,
+            "sections": sections,
+            "attachments": attachments,
+        },
+    )
 
 
 @login_required
@@ -1447,10 +1815,12 @@ def personalise_framework(request, framework_id, student_id):
     student = get_object_or_404(Student, pk=student_id)
     areas = framework.areas.all()
 
-    pf, _ = PersonalisedFramework.objects.get_or_create(
+    # Do not create an empty personalisation on GET — that previously left
+    # zero-statement rows that confused other screens.
+    pf = PersonalisedFramework.objects.filter(
         student=student, framework=framework,
-    )
-    selected_ids = set(pf.statements.values_list("pk", flat=True))
+    ).first()
+    selected_ids = set(pf.statements.values_list("pk", flat=True)) if pf else set()
 
     if request.method == "POST":
         chosen_ids = set(map(int, request.POST.getlist("statement_ids")))
@@ -1459,6 +1829,9 @@ def personalise_framework(request, framework_id, student_id):
             AssessmentStatement.objects.filter(
                 area__framework=framework, pk__in=chosen_ids
             ).values_list("pk", flat=True)
+        )
+        pf, _ = PersonalisedFramework.objects.get_or_create(
+            student=student, framework=framework,
         )
         pf.statements.set(valid_ids)
         messages.success(
@@ -1958,7 +2331,11 @@ def _cp_chart_context(request, class_group, data, fw_ids_override=None):
         floor = student_subject_floor.get((student_id, subject_id))
         if floor is None:
             return True
-        return sub_order is not None and sub_order == floor
+        # Topics with no level (e.g. Maths Topic 0) stay visible alongside the
+        # student's current working level — don't hide them just because floor exists.
+        if sub_order is None:
+            return True
+        return sub_order == floor
 
     def _latest_map(statement_ids):
         ids = list(statement_ids)
@@ -2104,6 +2481,137 @@ def _cp_chart_context(request, class_group, data, fw_ids_override=None):
         for name, bucket in trend_map.items()
     }
 
+    # ── Gap drill-down for the Overall doughnut (class progress) ──
+    # Root looks identical; click a status → subjects/topics → students.
+    from collections import defaultdict
+    from django.urls import reverse
+
+    STATUS_DRILL = [
+        ("NYA", "Not Assessed", "#6c757d"),
+        ("EME", "Emerging", "#dc3545"),
+        ("DEV", "Developing", "#fd7e14"),
+        ("SEC", "Secure", "#198754"),
+    ]
+    student_by_id = {s.pk: s for s in students}
+
+    def _student_rows_for_status(statement_ids, status_code):
+        ids = list(statement_ids)
+        latest = _latest_map(ids)
+        stmt_info = {}
+        stmt_order = {}
+        for row in AssessmentStatement.objects.filter(pk__in=ids).values(
+            "pk", "statement_text", "area__name", "area__order", "order"
+        ):
+            stmt_info[row["pk"]] = {
+                "text": row["statement_text"],
+                "topic": row["area__name"] or "",
+            }
+            stmt_order[row["pk"]] = (row["area__order"] or 0, row["order"] or 0)
+
+        by_student = defaultdict(list)
+        for sid in ids:
+            info = stmt_info.get(sid)
+            if not info:
+                continue
+            for stu_id in student_ids:
+                if not _statement_visible_for_student(stu_id, sid):
+                    continue
+                if latest.get((stu_id, sid)) == status_code:
+                    by_student[stu_id].append({
+                        "id": sid,
+                        "text": info["text"],
+                        "topic": info["topic"],
+                    })
+
+        rows = []
+        for stu_id, stmts in sorted(
+            by_student.items(),
+            key=lambda x: (
+                -len(x[1]),
+                student_by_id.get(x[0]).last_name if student_by_id.get(x[0]) else "",
+            ),
+        ):
+            stu = student_by_id.get(stu_id)
+            if not stu:
+                continue
+            stmts.sort(key=lambda s: (*stmt_order.get(s["id"], (0, 0)), s["text"]))
+            rows.append({
+                "id": stu_id,
+                "name": stu.full_name,
+                "count": len(stmts),
+                "url": reverse("students:progress", args=[stu_id]),
+                "statements": stmts,
+            })
+        return rows
+
+    if focus_area:
+        drill_mode = "students_direct"
+        group_label = "Student"
+        drill_groups = None
+        focus_stmt_ids = list(focus_area.statements.values_list("pk", flat=True))
+    elif focus_subject:
+        drill_mode = "groups"
+        group_label = "Topic"
+        drill_groups = [
+            (a["area"].pk, a["area"].name, list(a["area"].statements.values_list("pk", flat=True)))
+            for a in area_breakdown
+        ]
+        focus_stmt_ids = None
+    else:
+        drill_mode = "groups"
+        group_label = "Subject"
+        drill_groups = []
+        for s in subject_summaries:
+            stmt_qs = AssessmentStatement.objects.filter(area__subject=s["subject"])
+            if assigned_fw_ids:
+                stmt_qs = stmt_qs.filter(area__framework_id__in=assigned_fw_ids)
+            drill_groups.append((
+                s["subject"].pk,
+                s["subject"].name,
+                list(stmt_qs.values_list("pk", flat=True)),
+            ))
+        focus_stmt_ids = None
+
+    gap_drill = {
+        "enabled": True,
+        "mode": drill_mode,
+        "group_label": group_label,
+        "statuses": {},
+    }
+    for code, label, colour in STATUS_DRILL:
+        if drill_mode == "students_direct":
+            students_rows = _student_rows_for_status(focus_stmt_ids, code)
+            if not students_rows:
+                continue
+            gap_drill["statuses"][label] = {
+                "code": code,
+                "color": colour,
+                "groups": [],
+                "students": students_rows,
+            }
+        else:
+            groups_out = []
+            for gid, gname, stmt_ids in drill_groups:
+                students_rows = _student_rows_for_status(stmt_ids, code)
+                mark_count = sum(r["count"] for r in students_rows)
+                if mark_count <= 0:
+                    continue
+                groups_out.append({
+                    "id": gid,
+                    "name": gname,
+                    "count": mark_count,
+                    "students": students_rows,
+                })
+            groups_out.sort(key=lambda g: -g["count"])
+            if not groups_out:
+                continue
+            gap_drill["statuses"][label] = {
+                "code": code,
+                "color": colour,
+                "groups": groups_out,
+                "students": [],
+            }
+
     # JSON shapes for the partial
     def _to_chart(items, key):
         return [{
@@ -2141,6 +2649,7 @@ def _cp_chart_context(request, class_group, data, fw_ids_override=None):
         "overall_developing": overall_developing,
         "overall_emerging": overall_emerging,
         "overall_nya": overall_nya,
+        "gap_drill": gap_drill,
     }
 
 
@@ -2193,6 +2702,10 @@ def class_progress(request, class_id):
     compare_data = None
     compare_label = ""
     compare_mode = ""
+    compare_note = ""
+    compare_cohort_label = ""
+    current_cohort_label = ""
+    compare_origin_summary = ""
     if compare_class:
         try:
             cmp_class = ClassGroup.objects.get(
@@ -2201,14 +2714,98 @@ def class_progress(request, class_id):
             compare_data = _cp_build_data(request, cmp_class, date_from, date_to)
             compare_label = cmp_class.name
             compare_mode = "class"
+            compare_cohort_label = (
+                f"{len(compare_data['students'])} students"
+                + (
+                    f" · {cmp_class.academic_year.name}"
+                    if cmp_class.academic_year_id
+                    else ""
+                )
+            )
+            current_cohort_label = f"{len(data['students'])} students"
         except (ClassGroup.DoesNotExist, ValueError):
             pass
     elif compare:
         try:
+            from students.models import ClassMembership, Student as StudentModel
+
             cmp_term = Term.objects.select_related("academic_year").get(pk=int(compare))
-            compare_data = _cp_build_data(request, class_group, cmp_term.start_date, cmp_term.end_date)
-            compare_label = str(cmp_term)
+            # Hold THIS class's current roster constant — show their marks in
+            # the compared term (they may have been in other classes then).
+            roster_ids = [s.pk for s in data["students"]]
+            compare_data = _cp_build_data(
+                request,
+                class_group,
+                cmp_term.start_date,
+                cmp_term.end_date,
+                students_override=StudentModel.objects.filter(pk__in=roster_ids),
+            )
+            marked_ids = set(
+                AssessmentRecord.objects.filter(
+                    student_id__in=roster_ids,
+                    assessed_date__gte=cmp_term.start_date,
+                    assessed_date__lte=cmp_term.end_date,
+                ).values_list("student_id", flat=True)
+            )
+            prior_class_by_student = {}
+            if cmp_term.academic_year_id:
+                for m in (
+                    ClassMembership.objects.filter(
+                        student_id__in=roster_ids,
+                        class_group__academic_year_id=cmp_term.academic_year_id,
+                    )
+                    .select_related("class_group")
+                    .order_by("pk")
+                ):
+                    prior_class_by_student.setdefault(
+                        m.student_id, m.class_group.name
+                    )
+
+            from collections import Counter
+
+            for ad in compare_data["area_data"]:
+                for row in ad["student_rows"]:
+                    sid = row["student"].pk
+                    row["has_marks"] = sid in marked_ids
+                    row["prior_class"] = prior_class_by_student.get(sid) or ""
+
+            origin_counts = Counter(
+                (prior_class_by_student.get(sid) or "Unknown") for sid in roster_ids
+            )
+            compare_origin_summary = ", ".join(
+                f"{name} ({n})" for name, n in origin_counts.most_common()
+            )
+            no_mark_count = sum(1 for sid in roster_ids if sid not in marked_ids)
+
+            compare_label = f"Same students · {cmp_term}"
             compare_mode = "term"
+            compare_note = (
+                f"Same {len(roster_ids)} students as {class_group.name} now — "
+                f"their marks during {cmp_term}"
+                + (
+                    f" ({cmp_term.academic_year.name})"
+                    if cmp_term.academic_year_id
+                    else ""
+                )
+                + ". Prior class shown where known."
+                + (
+                    f" {no_mark_count} with no marks in that term (greyed out)."
+                    if no_mark_count
+                    else ""
+                )
+            )
+            compare_cohort_label = (
+                f"{len(roster_ids)} students"
+                + (f" · from: {compare_origin_summary}" if compare_origin_summary else "")
+            )
+            current_cohort_label = (
+                f"{len(data['students'])} students"
+                + (
+                    f" · {class_group.academic_year.name}"
+                    if class_group.academic_year_id
+                    else ""
+                )
+            )
         except (Term.DoesNotExist, ValueError):
             pass
 
@@ -2229,6 +2826,10 @@ def class_progress(request, class_id):
         "compare_data": compare_data,
         "compare_label": compare_label,
         "compare_mode": compare_mode,
+        "compare_note": compare_note,
+        "compare_cohort_label": compare_cohort_label,
+        "current_cohort_label": current_cohort_label,
+        "compare_origin_summary": compare_origin_summary,
         "comparable_classes": comparable_classes,
         **data,
         **chart_ctx,
@@ -2237,6 +2838,304 @@ def class_progress(request, class_id):
     if request.GET.get("partial") == "1" or request.headers.get("HX-Request"):
         return render(request, "students/_progress_charts.html", context)
     return render(request, "assessments/class_progress.html", context)
+
+
+def _analysis_stuck_statements(
+    class_group, students, *, status_codes, subject_id=None, area_id=None
+):
+    """Statements where at least one student currently sits in ``status_codes``."""
+    from django.urls import reverse
+
+    if not students or not status_codes:
+        return []
+
+    student_ids = [s.pk for s in students]
+    fw_ids = set(
+        FrameworkAssignment.objects.filter(
+            class_group=class_group, framework__is_active=True
+        ).values_list("framework_id", flat=True)
+    )
+    stmt_qs = AssessmentStatement.objects.filter(
+        area__framework_id__in=fw_ids if fw_ids else AssessmentArea.objects.filter(
+            framework__is_active=True
+        ).values_list("framework_id", flat=True)
+    ).select_related("area__subject", "sub_area")
+    if subject_id:
+        stmt_qs = stmt_qs.filter(area__subject_id=subject_id)
+    if area_id:
+        stmt_qs = stmt_qs.filter(area_id=area_id)
+
+    statements = list(stmt_qs.order_by("area__subject__name", "area__order", "order"))
+    if not statements:
+        return []
+
+    stmt_ids = [s.pk for s in statements]
+    latest = {}
+    for r in (
+        AssessmentRecord.objects.filter(
+            student_id__in=student_ids, statement_id__in=stmt_ids
+        )
+        .order_by("-assessed_date", "-id")
+        .values("student_id", "statement_id", "status")
+    ):
+        key = (r["student_id"], r["statement_id"])
+        if key not in latest:
+            latest[key] = r["status"]
+
+    rows = []
+    status_set = set(status_codes)
+    for stmt in statements:
+        matched = []
+        for stu in students:
+            if latest.get((stu.pk, stmt.pk)) in status_set:
+                matched.append(stu)
+        if not matched:
+            continue
+        rows.append({
+            "id": stmt.pk,
+            "text": stmt.statement_text,
+            "subject": stmt.area.subject.name,
+            "subject_id": stmt.area.subject_id,
+            "topic": stmt.area.name,
+            "area_id": stmt.area_id,
+            "area_order": stmt.area.order,
+            "level": stmt.sub_area.name if stmt.sub_area else "",
+            "stmt_order": stmt.order,
+            "count": len(matched),
+            "students": [
+                {
+                    "id": s.pk,
+                    "name": s.full_name,
+                    "url": reverse("students:progress", args=[s.pk]),
+                    "assess_url": reverse(
+                        "assessments:assess_student",
+                        args=[s.pk, stmt.area.subject_id],
+                    ),
+                }
+                for s in matched
+            ],
+        })
+    rows.sort(
+        key=lambda r: (
+            r["subject"],
+            r["area_order"],
+            r["topic"],
+            -r["count"],
+            r["stmt_order"],
+            r["text"],
+        )
+    )
+    return rows
+
+
+def _group_stuck_statements(rows):
+    """Nest stuck rows as subject → topics → statements."""
+    from collections import OrderedDict
+
+    subjects = OrderedDict()
+    for row in rows:
+        subj = subjects.setdefault(row["subject"], OrderedDict())
+        topic = subj.setdefault(row["topic"], [])
+        topic.append(row)
+    grouped = []
+    for subj_name, topics_map in subjects.items():
+        topics = [
+            {
+                "name": topic_name,
+                "statements": stmts,
+                "count": sum(s["count"] for s in stmts),
+            }
+            for topic_name, stmts in topics_map.items()
+        ]
+        grouped.append({
+            "name": subj_name,
+            "topics": topics,
+            "count": sum(t["count"] for t in topics),
+            "statement_count": sum(len(t["statements"]) for t in topics),
+        })
+    return grouped
+
+
+@login_required
+def class_analysis(request, class_id):
+    """Dedicated class analysis: status drill-down and stuck-statement views."""
+    from core.models import AISettings, ClassInsight
+
+    class_group = get_object_or_404(ClassGroup, pk=class_id)
+    date_from, date_to, period_label = _cp_date_range(request)
+    data = _cp_build_data(request, class_group, date_from, date_to)
+    chart_ctx = _cp_chart_context(request, class_group, data)
+
+    mode = request.GET.get("mode", "statements")
+    if mode not in {"status", "statements"}:
+        mode = "statements"
+
+    status_param = (request.GET.get("status") or "EME").upper()
+    allowed = {"NYA", "EME", "DEV", "SEC"}
+    status_codes = [s for s in status_param.split(",") if s in allowed] or ["EME"]
+
+    subject_id = None
+    raw_subject = request.GET.get("subject", "").strip()
+    if raw_subject.isdigit():
+        subject_id = int(raw_subject)
+    area_id = None
+    raw_area = request.GET.get("area", "").strip()
+    if raw_area.isdigit():
+        area_id = int(raw_area)
+
+    # All subjects for heat chips / client filters; area filter still applies server-side
+    stuck_all = _analysis_stuck_statements(
+        class_group,
+        data["students"],
+        status_codes=status_codes,
+        subject_id=None,
+        area_id=None,
+    )
+    if area_id:
+        stuck = [r for r in stuck_all if r["area_id"] == area_id]
+    else:
+        stuck = stuck_all
+    # Heat chips always reflect all subjects for this status (ignore area narrowing)
+    stuck_for_heat = stuck_all
+
+    class_size = len(data["students"])
+    for r in stuck:
+        r["share_pct"] = (
+            int(round(100 * r["count"] / class_size)) if class_size else 0
+        )
+
+    stuck_grouped = _group_stuck_statements(stuck)
+
+    # Subject heat chips (always across all subjects for this status)
+    from collections import OrderedDict
+
+    heat_map = OrderedDict()
+    for r in stuck_for_heat:
+        h = heat_map.setdefault(
+            r["subject_id"],
+            {
+                "id": r["subject_id"],
+                "name": r["subject"],
+                "statement_count": 0,
+                "student_ids": set(),
+            },
+        )
+        h["statement_count"] += 1
+        h["student_ids"].update(s["id"] for s in r["students"])
+    max_heat = max((h["statement_count"] for h in heat_map.values()), default=1)
+    subject_heat = []
+    for h in sorted(heat_map.values(), key=lambda x: (-x["statement_count"], x["name"])):
+        intensity = h["statement_count"] / max_heat
+        subject_heat.append({
+            "id": h["id"],
+            "name": h["name"],
+            "statement_count": h["statement_count"],
+            "student_count": len(h["student_ids"]),
+            # Keep chips readable: floor opacity at ~0.35
+            "intensity": round(0.35 + 0.65 * intensity, 2),
+        })
+
+    # Chart: same rows, tallest first, short axis labels + full tooltip text
+    STATUS_BAR_COLOUR = {
+        "NYA": "#6c757d",
+        "EME": "#dc3545",
+        "DEV": "#fd7e14",
+        "SEC": "#198754",
+    }
+    bar_colour = STATUS_BAR_COLOUR.get(status_codes[0], "#0d6efd")
+    chart_rows = sorted(stuck, key=lambda r: (-r["count"], r["subject"], r["text"]))
+    initial_subject_name = ""
+    if subject_id:
+        for h in subject_heat:
+            if h["id"] == subject_id:
+                initial_subject_name = h["name"]
+                break
+    stuck_chart_data = {
+        "colour": bar_colour,
+        "status_label": ", ".join(
+            dict(AssessmentRecord.STATUS_CHOICES).get(c, c) for c in status_codes
+        ),
+        "default_limit": 40,
+        "initial_subject": initial_subject_name,
+        "items": [
+            {
+                "id": r["id"],
+                "label": (r["text"][:42] + "…") if len(r["text"]) > 42 else r["text"],
+                "text": r["text"],
+                "count": r["count"],
+                "subject": r["subject"],
+                "subject_id": r["subject_id"],
+                "topic": r["topic"],
+                "level": r.get("level") or "",
+            }
+            for r in chart_rows
+        ],
+    }
+
+    status_labels = dict(AssessmentRecord.STATUS_CHOICES)
+    student_touch = len({s["id"] for row in stuck for s in row["students"]})
+    stuck_summary = {
+        "status_codes": status_codes,
+        "status_label": ", ".join(status_labels.get(c, c) for c in status_codes),
+        "statement_count": len(stuck),
+        "student_touch_count": student_touch,
+        "class_size": class_size,
+        "pct_of_class": (
+            int(round(100 * student_touch / class_size)) if class_size else 0
+        ),
+    }
+
+    ai = AISettings.load()
+    ai_enabled = ai.enabled and ai.provider != "none"
+    insight = (
+        ClassInsight.objects.filter(class_group=class_group)
+        .order_by("-created_at")
+        .first()
+        if ai_enabled
+        else None
+    )
+
+    # Areas for filter picker when a subject is selected
+    filter_areas = []
+    if subject_id:
+        fw_ids = set(
+            FrameworkAssignment.objects.filter(
+                class_group=class_group, framework__is_active=True
+            ).values_list("framework_id", flat=True)
+        )
+        filter_areas = list(
+            AssessmentArea.objects.filter(
+                subject_id=subject_id,
+                framework_id__in=fw_ids,
+            ).order_by("order", "name")
+        )
+
+    context = {
+        "class_group": class_group,
+        "period_label": period_label,
+        "date_from": request.GET.get("date_from", ""),
+        "date_to": request.GET.get("date_to", ""),
+        "academic_years": AcademicYear.objects.all(),
+        "terms": Term.objects.select_related("academic_year").all(),
+        "selected_academic_year": request.GET.get("academic_year", ""),
+        "selected_term": request.GET.get("term", ""),
+        "mode": mode,
+        "status_codes": status_codes,
+        "status_choices": AssessmentRecord.STATUS_CHOICES,
+        "stuck_statements": stuck,
+        "stuck_grouped": stuck_grouped,
+        "stuck_chart_data": stuck_chart_data,
+        "stuck_summary": stuck_summary,
+        "subject_heat": subject_heat,
+        "filter_areas": filter_areas,
+        "selected_subject_id": subject_id,
+        "selected_area_id": area_id,
+        "ai_enabled": ai_enabled,
+        "insight": insight,
+        **data,
+        **chart_ctx,
+    }
+    return render(request, "assessments/class_analysis.html", context)
 
 
 @login_required
@@ -2316,11 +3215,14 @@ def class_progress_export_pdf(request, class_id):
     date_from, date_to, period_label = _cp_date_range(request)
     data = _cp_build_data(request, class_group, date_from, date_to)
 
+    from core.models import branding_context
+
     context = {
         "class_group": class_group,
         "area_data": data["area_data"],
         "period_label": period_label,
         "today": timezone.now().date(),
+        **branding_context(),
     }
     html_string = render_to_string("pdf/class_progress.html", context)
     pdf = weasyprint.HTML(string=html_string).write_pdf()
@@ -2331,6 +3233,268 @@ def class_progress_export_pdf(request, class_id):
 
 
 # ── Whole-School Progress ───────────────────────────────────────────
+
+
+def _school_gap_analysis(latest, students, area_stmt_map, *, stuck_codes=("EME",)):
+    """Build drillable gap data + stuck-statement list from a latest-status map.
+
+    ``latest``: {(student_id, statement_id): status_code}
+    ``area_stmt_map``: {AssessmentArea: [statement_id, ...]}
+    """
+    from collections import defaultdict, OrderedDict
+    from django.urls import reverse
+
+    empty = {
+        "enabled": False,
+        "overall": {"NYA": 0, "EME": 0, "DEV": 0, "SEC": 0, "total": 0},
+        "drill": {"enabled": False, "statuses": {}},
+        "stuck_summary": {
+            "status_codes": list(stuck_codes),
+            "status_label": "",
+            "statement_count": 0,
+            "student_touch_count": 0,
+            "class_size": len(students),
+            "pct_of_class": 0,
+        },
+        "stuck_grouped": [],
+        "stuck_chart_data": {"colour": "#dc3545", "status_label": "", "items": []},
+        "subject_heat": [],
+    }
+    if not latest or not students:
+        return empty
+
+    student_by_id = {s.pk: s for s in students}
+    stmt_meta = {}
+    for area, sids in area_stmt_map.items():
+        by_pk = {s.pk: s for s in area.statements.all()}
+        for sid in sids:
+            stmt = by_pk.get(sid)
+            if not stmt:
+                continue
+            stmt_meta[sid] = {
+                "id": sid,
+                "text": stmt.statement_text,
+                "subject": area.subject.name,
+                "subject_id": area.subject_id,
+                "topic": area.name,
+                "area_id": area.pk,
+                "area_order": area.order,
+                "level": stmt.sub_area.name if stmt.sub_area_id else "",
+                "stmt_order": stmt.order,
+            }
+
+    overall = {"NYA": 0, "EME": 0, "DEV": 0, "SEC": 0}
+    # status → subject_id → stmt_id → [student_id]
+    tree = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    for (stu_id, stmt_id), status in latest.items():
+        if status not in overall or stmt_id not in stmt_meta:
+            continue
+        overall[status] += 1
+        meta = stmt_meta[stmt_id]
+        tree[status][meta["subject_id"]][stmt_id].append(stu_id)
+    overall["total"] = sum(overall.values())
+    if overall["total"] <= 0:
+        return empty
+
+    STATUS_DRILL = [
+        ("NYA", "Not Assessed", "#6c757d"),
+        ("EME", "Emerging", "#dc3545"),
+        ("DEV", "Developing", "#fd7e14"),
+        ("SEC", "Secure", "#198754"),
+    ]
+
+    def _student_rows(stu_ids, subject_id):
+        rows = []
+        for sid in sorted(
+            set(stu_ids),
+            key=lambda i: (
+                student_by_id[i].last_name if i in student_by_id else "",
+                student_by_id[i].first_name if i in student_by_id else "",
+            ),
+        ):
+            stu = student_by_id.get(sid)
+            if not stu:
+                continue
+            rows.append({
+                "id": sid,
+                "name": stu.full_name,
+                "url": reverse("students:progress", args=[sid]),
+                "assess_url": reverse(
+                    "assessments:assess_student", args=[sid, subject_id]
+                )
+                if subject_id
+                else "",
+            })
+        return rows
+
+    drill_statuses = {}
+    for code, label, colour in STATUS_DRILL:
+        subjects_map = tree.get(code) or {}
+        if not subjects_map:
+            continue
+        groups = []
+        for subject_id, stmts_map in subjects_map.items():
+            first_meta = stmt_meta[next(iter(stmts_map))]
+            statements_out = []
+            for stmt_id, stu_ids in stmts_map.items():
+                meta = stmt_meta[stmt_id]
+                statements_out.append({
+                    "id": stmt_id,
+                    "text": meta["text"],
+                    "count": len(set(stu_ids)),
+                    "students": _student_rows(stu_ids, subject_id),
+                })
+            statements_out.sort(key=lambda s: (-s["count"], s["text"]))
+            statements_out = statements_out[:12]
+            mark_count = sum(len(v) for v in stmts_map.values())
+            groups.append({
+                "id": subject_id,
+                "name": first_meta["subject"],
+                "count": mark_count,
+                "statements": statements_out,
+            })
+        groups.sort(key=lambda g: -g["count"])
+        drill_statuses[label] = {
+            "code": code,
+            "color": colour,
+            "groups": groups,
+        }
+
+    # Stuck statements for selected codes (default Emerging)
+    stuck_set = set(stuck_codes) or {"EME"}
+    status_labels = dict(AssessmentRecord.STATUS_CHOICES)
+    stuck_rows = []
+    heat_map = OrderedDict()
+    for (stu_id, stmt_id), status in latest.items():
+        if status not in stuck_set or stmt_id not in stmt_meta:
+            continue
+        # accumulate per statement
+        pass
+
+    # Group by statement
+    by_stmt = defaultdict(list)
+    for (stu_id, stmt_id), status in latest.items():
+        if status not in stuck_set or stmt_id not in stmt_meta:
+            continue
+        by_stmt[stmt_id].append(stu_id)
+
+    for stmt_id, stu_ids in by_stmt.items():
+        meta = stmt_meta[stmt_id]
+        uniq = list(dict.fromkeys(stu_ids))
+        stuck_rows.append({
+            **meta,
+            "count": len(uniq),
+            "share_pct": int(round(100 * len(uniq) / len(students))) if students else 0,
+            "students": _student_rows(uniq, meta["subject_id"]),
+        })
+        h = heat_map.setdefault(
+            meta["subject_id"],
+            {
+                "id": meta["subject_id"],
+                "name": meta["subject"],
+                "statement_count": 0,
+                "student_ids": set(),
+            },
+        )
+        h["statement_count"] += 1
+        h["student_ids"].update(uniq)
+
+    stuck_rows.sort(
+        key=lambda r: (
+            r["subject"],
+            r["area_order"],
+            r["topic"],
+            -r["count"],
+            r["stmt_order"],
+            r["text"],
+        )
+    )
+
+    # Group nested subject → topic
+    subjects = OrderedDict()
+    for row in stuck_rows:
+        subj = subjects.setdefault(row["subject"], OrderedDict())
+        topic = subj.setdefault(row["topic"], [])
+        topic.append(row)
+    stuck_grouped = []
+    for subj_name, topics_map in subjects.items():
+        topics = [
+            {
+                "name": topic_name,
+                "statements": stmts,
+                "count": sum(s["count"] for s in stmts),
+            }
+            for topic_name, stmts in topics_map.items()
+        ]
+        stuck_grouped.append({
+            "name": subj_name,
+            "topics": topics,
+            "count": sum(t["count"] for t in topics),
+            "statement_count": sum(len(t["statements"]) for t in topics),
+        })
+
+    max_heat = max((h["statement_count"] for h in heat_map.values()), default=1)
+    subject_heat = []
+    for h in sorted(heat_map.values(), key=lambda x: (-x["statement_count"], x["name"])):
+        intensity = h["statement_count"] / max_heat
+        subject_heat.append({
+            "id": h["id"],
+            "name": h["name"],
+            "statement_count": h["statement_count"],
+            "student_count": len(h["student_ids"]),
+            "intensity": round(0.35 + 0.65 * intensity, 2),
+        })
+
+    bar_colour = {
+        "NYA": "#6c757d",
+        "EME": "#dc3545",
+        "DEV": "#fd7e14",
+        "SEC": "#198754",
+    }.get(list(stuck_set)[0], "#dc3545")
+    chart_rows = sorted(stuck_rows, key=lambda r: (-r["count"], r["subject"], r["text"]))
+    status_label = ", ".join(status_labels.get(c, c) for c in stuck_codes)
+    student_touch = len({s["id"] for row in stuck_rows for s in row["students"]})
+    class_size = len(students)
+
+    return {
+        "enabled": True,
+        "overall": overall,
+        "drill": {
+            "enabled": True,
+            "group_label": "Subject",
+            "statuses": drill_statuses,
+        },
+        "stuck_summary": {
+            "status_codes": list(stuck_codes),
+            "status_label": status_label,
+            "statement_count": len(stuck_rows),
+            "student_touch_count": student_touch,
+            "class_size": class_size,
+            "pct_of_class": (
+                int(round(100 * student_touch / class_size)) if class_size else 0
+            ),
+        },
+        "stuck_grouped": stuck_grouped,
+        "stuck_chart_data": {
+            "colour": bar_colour,
+            "status_label": status_label,
+            "default_limit": 40,
+            "items": [
+                {
+                    "id": r["id"],
+                    "label": (r["text"][:42] + "…") if len(r["text"]) > 42 else r["text"],
+                    "text": r["text"],
+                    "count": r["count"],
+                    "subject": r["subject"],
+                    "subject_id": r["subject_id"],
+                    "topic": r["topic"],
+                    "level": r.get("level") or "",
+                }
+                for r in chart_rows
+            ],
+        },
+        "subject_heat": subject_heat,
+    }
 
 
 @login_required
@@ -2364,16 +3528,16 @@ def school_progress(request):
     else:
         classes = all_classes
 
-    # Subject / area
-    subject_id = request.GET.get("subject")
+    # Subject / area (subject supports multi-select from lead deep-links)
+    subject_ids = [s for s in request.GET.getlist("subject") if str(s).strip()]
     all_subjects = Subject.objects.filter(is_active=True).order_by("name")
 
     # All active areas
     areas = AssessmentArea.objects.filter(
         framework__is_active=True
     ).select_related("subject", "framework").prefetch_related("statements")
-    if subject_id:
-        areas = areas.filter(subject_id=subject_id)
+    if subject_ids:
+        areas = areas.filter(subject_id__in=subject_ids)
     selected_area = request.GET.get("area")
     all_areas_for_picker = list(areas)
     if selected_area:
@@ -2392,6 +3556,9 @@ def school_progress(request):
     # Build per-class data
     class_data = []
     chart_raw_all = {}  # class_name → {date → [values]}
+    school_latest = {}  # (student_id, statement_id) → status
+    scoped_students = []
+    seen_student_ids = set()
 
     # Year groups available for filter checkboxes
     year_groups_available = sorted(
@@ -2406,6 +3573,10 @@ def school_progress(request):
         if not students:
             continue
         student_ids = [s.pk for s in students]
+        for s in students:
+            if s.pk not in seen_student_ids:
+                seen_student_ids.add(s.pk)
+                scoped_students.append(s)
 
         # Latest-status lookup within date window
         rec_qs = AssessmentRecord.objects.filter(student_id__in=student_ids)
@@ -2424,7 +3595,12 @@ def school_progress(request):
             for rec in AssessmentRecord.objects.filter(id__in=latest_ids).values(
                 "student_id", "statement_id", "status"
             ):
-                status_lookup[(rec["student_id"], rec["statement_id"])] = rec["status"]
+                key = (rec["student_id"], rec["statement_id"])
+                # Respect subject/area filter for gap analysis
+                if all_stmt_ids and rec["statement_id"] not in all_stmt_ids:
+                    continue
+                status_lookup[key] = rec["status"]
+                school_latest[key] = rec["status"]
 
         # Class-wide NEDS totals (across all filtered areas)
         class_totals = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0, "total": 0}
@@ -2466,8 +3642,8 @@ def school_progress(request):
 
         # Chart data: average status per class per date
         chart_qs = rec_qs
-        if subject_id:
-            chart_qs = chart_qs.filter(statement__area__subject_id=subject_id)
+        if subject_ids:
+            chart_qs = chart_qs.filter(statement__area__subject_id__in=subject_ids)
         if selected_area:
             chart_qs = chart_qs.filter(statement__area_id=selected_area)
 
@@ -2567,6 +3743,19 @@ def school_progress(request):
 
     view_mode = request.GET.get("view", "both")
 
+    gap_mode = request.GET.get("gap_mode", "statements")
+    if gap_mode not in {"statements", "status"}:
+        gap_mode = "statements"
+    gap_status = (request.GET.get("gap_status") or "EME").upper()
+    if gap_status not in {"NYA", "EME", "DEV", "SEC"}:
+        gap_status = "EME"
+    school_gap = _school_gap_analysis(
+        school_latest,
+        scoped_students,
+        area_stmt_map,
+        stuck_codes=(gap_status,),
+    )
+
     context = {
         "class_data": class_data,
         "grand_totals": grand,
@@ -2580,7 +3769,8 @@ def school_progress(request):
         "selected_academic_year": request.GET.get("academic_year", ""),
         "selected_term": request.GET.get("term", ""),
         "subjects": all_subjects,
-        "selected_subject": subject_id,
+        "selected_subject": subject_ids[0] if len(subject_ids) == 1 else "",
+        "selected_subjects": subject_ids,
         "all_areas": all_areas_for_picker,
         "selected_area": selected_area,
         "all_classes": all_classes,
@@ -2595,6 +3785,10 @@ def school_progress(request):
         "compare": compare,
         "compare_data": compare_data,
         "compare_label": compare_label,
+        "school_gap": school_gap,
+        "gap_mode": gap_mode,
+        "gap_status": gap_status,
+        "status_choices": AssessmentRecord.STATUS_CHOICES,
     }
     return render(request, "assessments/school_progress.html", context)
 
@@ -2627,12 +3821,12 @@ def school_progress_export_excel(request):
     if class_filter:
         classes = classes.filter(pk__in=[int(c) for c in class_filter])
 
-    subject_id = request.GET.get("subject")
+    subject_ids = [s for s in request.GET.getlist("subject") if str(s).strip()]
     areas = AssessmentArea.objects.filter(
         framework__is_active=True
     ).select_related("subject").prefetch_related("statements")
-    if subject_id:
-        areas = areas.filter(subject_id=subject_id)
+    if subject_ids:
+        areas = areas.filter(subject_id__in=subject_ids)
     selected_area = request.GET.get("area")
     if selected_area:
         areas = areas.filter(pk=selected_area)
@@ -2743,12 +3937,12 @@ def school_progress_export_pdf(request):
     if class_filter:
         classes = classes.filter(pk__in=[int(c) for c in class_filter])
 
-    subject_id = request.GET.get("subject")
+    subject_ids = [s for s in request.GET.getlist("subject") if str(s).strip()]
     areas = AssessmentArea.objects.filter(
         framework__is_active=True
     ).select_related("subject").prefetch_related("statements")
-    if subject_id:
-        areas = areas.filter(subject_id=subject_id)
+    if subject_ids:
+        areas = areas.filter(subject_id__in=subject_ids)
     selected_area = request.GET.get("area")
     if selected_area:
         areas = areas.filter(pk=selected_area)
@@ -2800,10 +3994,13 @@ def school_progress_export_pdf(request):
             "pct_sec": round(totals["SEC"] / tt * 100),
         })
 
+    from core.models import branding_context
+
     context = {
         "rows": rows,
         "period_label": period_label,
         "today": timezone.now().date(),
+        **branding_context(),
     }
     html_string = render_to_string("pdf/school_progress.html", context)
     pdf = weasyprint.HTML(string=html_string).write_pdf()

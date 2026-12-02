@@ -11,7 +11,7 @@
 
 <h5 class="mb-3">{% if editing %}Edit Framework{% else %}Create New Framework{% endif %}</h5>
 
-<div class="card">
+<div class="card mb-3">
     <div class="card-body">
         <form method="post">
             {% csrf_token %}
@@ -27,13 +27,118 @@
                 <textarea name="description" id="description" class="form-control" rows="2"
                           placeholder="Brief description of this framework…">{% if editing %}{{ framework.description }}{% endif %}</textarea>
             </div>
+
+            <hr class="my-4">
+            <h6 class="mb-1">How teachers mark statements</h6>
+            <p class="text-muted small mb-3">
+                <strong>Progress ladder</strong> — one statement, climb through levels
+                (Emerging → Developing → Secure).<br>
+                <strong>Tick off</strong> — each statement is simply achieved or not
+                (use when Basic / Emerging / Maestro are separate groups of statements, not marks).
+            </p>
+            <div class="alert alert-light border small mb-3">
+                Marks are always stored as NYA / EME / DEV / SEC under the hood.
+                Tick mode maps to two of those codes; display labels above are cosmetic.
+                See <code>docs/MARK_SCHEMES.md</code> for limits and roadmap.
+            </div>
+            <div class="mb-4">
+                {% for value, label in mode_choices %}
+                <div class="form-check">
+                    <input class="form-check-input" type="radio" name="assessment_mode"
+                           id="mode-{{ value }}" value="{{ value }}"
+                           {% if editing %}
+                             {% if framework.assessment_mode == value %}checked{% endif %}
+                           {% else %}
+                             {% if value == 'ladder' %}checked{% endif %}
+                           {% endif %}>
+                    <label class="form-check-label" for="mode-{{ value }}">{{ label }}</label>
+                </div>
+                {% endfor %}
+            </div>
+
+            <h6 class="mb-1">Mark labels <small class="text-muted fw-normal">(optional)</small></h6>
+            <p class="text-muted small mb-3">
+                Change what teachers see. Codes underneath stay the same so Progress still works school-wide.
+                Leave blank for defaults.
+            </p>
+            <div class="row g-3 mb-3" id="label-fields">
+                <div class="col-md-6" data-label-for="nya">
+                    <label for="label_nya" class="form-label small mb-1" id="label_nya_caption">
+                        Instead of <strong class="ladder-default">{{ default_labels.NYA }}</strong><strong class="tick-default d-none">{{ tick_labels.NYA }}</strong>
+                    </label>
+                    <input type="text" name="label_nya" id="label_nya" class="form-control form-control-sm"
+                           maxlength="40"
+                           value="{% if editing %}{{ framework.label_nya }}{% endif %}"
+                           placeholder="{{ default_labels.NYA }}">
+                </div>
+                <div class="col-md-6" data-label-for="eme" data-ladder-only>
+                    <label for="label_eme" class="form-label small mb-1">
+                        Instead of <strong>{{ default_labels.EME }}</strong>
+                    </label>
+                    <input type="text" name="label_eme" id="label_eme" class="form-control form-control-sm"
+                           maxlength="40"
+                           value="{% if editing %}{{ framework.label_eme }}{% endif %}"
+                           placeholder="{{ default_labels.EME }}">
+                </div>
+                <div class="col-md-6" data-label-for="dev" data-ladder-only>
+                    <label for="label_dev" class="form-label small mb-1">
+                        Instead of <strong>{{ default_labels.DEV }}</strong>
+                    </label>
+                    <input type="text" name="label_dev" id="label_dev" class="form-control form-control-sm"
+                           maxlength="40"
+                           value="{% if editing %}{{ framework.label_dev }}{% endif %}"
+                           placeholder="{{ default_labels.DEV }}">
+                </div>
+                <div class="col-md-6" data-label-for="sec">
+                    <label for="label_sec" class="form-label small mb-1">
+                        Instead of <strong class="ladder-default">{{ default_labels.SEC }}</strong><strong class="tick-default d-none">{{ tick_labels.SEC }}</strong>
+                    </label>
+                    <input type="text" name="label_sec" id="label_sec" class="form-control form-control-sm"
+                           maxlength="40"
+                           value="{% if editing %}{{ framework.label_sec }}{% endif %}"
+                           placeholder="{{ default_labels.SEC }}">
+                </div>
+            </div>
+
             <div class="d-flex gap-2">
                 <button type="submit" class="btn btn-primary">
                     <i class="bi bi-check-circle me-1"></i>{% if editing %}Save Changes{% else %}Create Framework{% endif %}
                 </button>
-                <a href="{% url 'assessments:framework_hub' %}" class="btn btn-outline-secondary">Cancel</a>
+                <a href="{% if editing %}{% url 'assessments:framework_detail' framework.pk %}{% else %}{% url 'assessments:framework_hub' %}{% endif %}"
+                   class="btn btn-outline-secondary">Cancel</a>
             </div>
         </form>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const ladderPh = {
+        nya: "{{ default_labels.NYA|escapejs }}",
+        sec: "{{ default_labels.SEC|escapejs }}",
+    };
+    const tickPh = {
+        nya: "{{ tick_labels.NYA|escapejs }}",
+        sec: "{{ tick_labels.SEC|escapejs }}",
+    };
+    function syncMode() {
+        const tick = document.getElementById('mode-tick')?.checked;
+        document.querySelectorAll('[data-ladder-only]').forEach(el => {
+            el.classList.toggle('d-none', !!tick);
+        });
+        document.querySelectorAll('.ladder-default').forEach(el => el.classList.toggle('d-none', !!tick));
+        document.querySelectorAll('.tick-default').forEach(el => el.classList.toggle('d-none', !tick));
+        const nya = document.getElementById('label_nya');
+        const sec = document.getElementById('label_sec');
+        if (nya) nya.placeholder = tick ? tickPh.nya : ladderPh.nya;
+        if (sec) sec.placeholder = tick ? tickPh.sec : ladderPh.sec;
+    }
+    document.querySelectorAll('input[name="assessment_mode"]').forEach(r => {
+        r.addEventListener('change', syncMode);
+    });
+    syncMode();
+})();
+</script>
 {% endblock %}

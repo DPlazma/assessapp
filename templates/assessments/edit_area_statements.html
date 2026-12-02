@@ -140,29 +140,63 @@
     {% endfor %}
 </div>
 
-<!-- Add new statement to this group -->
-<div class="card mb-4">
+<!-- Add statements to this group -->
+<div class="card mb-4" {% if bulk_preview and bulk_preview.sub_area_key == group.sub_area_key %}id="bulk-preview-anchor"{% endif %}>
     <div class="card-header">
         <h6 class="mb-0">
-            <i class="bi bi-plus-circle me-1"></i>Add Statement
+            <i class="bi bi-plus-circle me-1"></i>Add statements
             {% if group.sub_area %} to {{ group.sub_area.name }}{% endif %}
         </h6>
     </div>
     <div class="card-body">
+        {% if bulk_preview and bulk_preview.sub_area_key == group.sub_area_key %}
+        <div class="alert alert-info py-2 small mb-3">
+            <i class="bi bi-eye me-1"></i>
+            Preview — {{ bulk_preview.lines|length }} statement{{ bulk_preview.lines|length|pluralize }}
+            ready to add. Edit any line below, clear a line to skip it, then confirm.
+        </div>
         <form method="post">
             {% csrf_token %}
-            <input type="hidden" name="action" value="add">
+            <input type="hidden" name="action" value="bulk_confirm">
+            <input type="hidden" name="sub_area_id" value="{{ group.sub_area_key }}">
+            <div class="list-group mb-3">
+                {% for line in bulk_preview.lines %}
+                <div class="list-group-item px-2 py-2">
+                    <div class="d-flex align-items-start gap-2">
+                        <span class="badge text-bg-secondary mt-1">{{ forloop.counter }}</span>
+                        <textarea name="statement_texts" class="form-control form-control-sm" rows="2">{{ line }}</textarea>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-check-lg me-1"></i>Confirm &amp; add {{ bulk_preview.lines|length }}
+                </button>
+                <a href="{% url 'assessments:edit_area_statements' area.pk %}" class="btn btn-outline-secondary">
+                    Cancel
+                </a>
+            </div>
+        </form>
+        {% else %}
+        <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="bulk_preview">
             {% if group.sub_area %}
             <input type="hidden" name="sub_area_id" value="{{ group.sub_area.pk }}">
             {% endif %}
-            <div class="mb-3">
-                <textarea name="statement_text" class="form-control" rows="2"
-                          placeholder="Enter the assessment statement text…" required></textarea>
+            <div class="mb-2">
+                <label class="form-label small text-muted mb-1">
+                    Paste one statement per line (numbers and bullets are stripped automatically)
+                </label>
+                <textarea name="bulk_text" class="form-control" rows="6"
+                          placeholder="Can count to 10&#10;Recognises numerals 1–10&#10;Orders numbers to 10" required></textarea>
             </div>
             <button type="submit" class="btn btn-primary">
-                <i class="bi bi-plus me-1"></i>Add Statement
+                <i class="bi bi-eye me-1"></i>Preview statements
             </button>
         </form>
+        {% endif %}
     </div>
 </div>
 {% endfor %}
@@ -180,5 +214,8 @@ function cancelEdit(stmtId) {
     var form = document.getElementById('edit-form-' + stmtId);
     form.closest('.list-group-item').querySelector('.btn-outline-primary').disabled = false;
 }
+{% if bulk_preview %}
+document.getElementById('bulk-preview-anchor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+{% endif %}
 </script>
 {% endblock %}

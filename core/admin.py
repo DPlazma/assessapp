@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import AcademicYear, Term, AuditLog
+from .models import AcademicYear, Term, AuditLog, SchoolSettings
 
 
 class TermInline(admin.TabularInline):
@@ -18,6 +18,14 @@ class AcademicYearAdmin(admin.ModelAdmin):
 class TermAdmin(admin.ModelAdmin):
     list_display = ["__str__", "start_date", "end_date"]
     list_filter = ["academic_year", "name"]
+
+
+@admin.register(SchoolSettings)
+class SchoolSettingsAdmin(admin.ModelAdmin):
+    list_display = ["organisation_name", "instance_slug", "updated_at"]
+
+    def has_add_permission(self, request):
+        return not SchoolSettings.objects.exists()
 
 
 @admin.register(AuditLog)

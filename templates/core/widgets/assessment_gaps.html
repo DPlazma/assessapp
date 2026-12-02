@@ -1,30 +1,286 @@
-<!-- Assessment Gaps -->
-{% load student_tags %}
-{% with gaps=widget.extra_context.assessment_gaps %}
-{% if gaps %}
-<div class="list-group list-group-flush">
-    {% for student, count in gaps %}
-    {% student_url student as gap_link %}
-    <a class="list-group-item list-group-item-action px-0 py-2 small d-flex align-items-center justify-content-between"
-       href="{{ gap_link }}">
-        <div class="d-flex align-items-center">
-            <div class="rounded-circle bg-warning bg-opacity-25 text-warning d-flex align-items-center justify-content-center me-2 flex-shrink-0"
-                 style="width: 30px; height: 30px; font-size: 0.75rem;">
-                {{ student.first_name.0 }}{{ student.last_name.0 }}
+{# Gap Analysis — drillable donut: status → subject → statements → students #}
+{% with ga=widget.extra_context.gap_analysis %}
+{% if ga.enabled %}
+<div class="gap-widget" id="gap-widget-root">
+    <div class="d-flex align-items-center justify-content-between flex-wrap gap-1 mb-1">
+        <nav class="small" id="gap-w-crumb" style="display:none;"></nav>
+        <span class="text-muted small ms-auto">{{ ga.scope_label }}</span>
+    </div>
+    <div class="row g-2 align-items-start">
+        <div class="col-12 col-md-5" id="gap-w-chart-col">
+            <div id="gap-w-chart-wrap" style="position:relative; height:170px;">
+                <canvas id="gap-w-chart"></canvas>
             </div>
-            <span>{{ student.full_name }}</span>
+            <div class="text-center small text-muted mt-1" id="gap-w-caption">
+                {{ ga.overall.total }} latest mark{{ ga.overall.total|pluralize }}
+                <span class="d-block" style="font-size:0.7rem;">Click a slice to drill in</span>
+            </div>
         </div>
-        <span class="badge {% if count == 0 %}bg-danger{% elif count < 5 %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
-            {{ count }} rec{{ count|pluralize:"ord,ords" }}
-        </span>
-    </a>
-    {% endfor %}
+        <div class="col-12 col-md-7" id="gap-w-panel-col">
+            <div id="gap-w-panel" style="max-height:220px; overflow:auto;"></div>
+        </div>
+    </div>
+    <div class="text-end mt-2">
+        <a href="{{ ga.analysis_url }}" class="small text-decoration-none">
+            Full analysis <i class="bi bi-arrow-right"></i>
+        </a>
+    </div>
 </div>
-<div class="small text-muted mt-2">Students with fewest assessments this term.</div>
+{{ ga|json_script:"gap-widget-data" }}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script>
+(function () {
+    const el = document.getElementById('gap-widget-data');
+    const canvas = document.getElementById('gap-w-chart');
+    if (!el || !canvas || typeof Chart === 'undefined') return;
+
+    const ga = JSON.parse(el.textContent);
+    const drill = ga.drill || {};
+    const overall = ga.overall || {};
+    const STATUS_ORDER = [
+        { code: 'NYA', label: 'Not Assessed', color: '#6c757d' },
+        { code: 'EME', label: 'Emerging', color: '#dc3545' },
+        { code: 'DEV', label: 'Developing', color: '#fd7e14' },
+        { code: 'SEC', label: 'Secure', color: '#198754' },
+    ];
+
+    const crumbEl = document.getElementById('gap-w-crumb');
+    const captionEl = document.getElementById('gap-w-caption');
+    const panelEl = document.getElementById('gap-w-panel');
+    const chartWrap = document.getElementById('gap-w-chart-wrap');
+    const chartCol = document.getElementById('gap-w-chart-col');
+    const panelCol = document.getElementById('gap-w-panel-col');
+    const rootCaption = captionEl ? captionEl.innerHTML : '';
+    let chart = null;
+    let state = { status: null, subject: null };
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
+    function killChart() {
+        if (chart) { chart.destroy(); chart = null; }
+    }
+    function setListMode(on) {
+        if (chartCol) chartCol.style.display = on ? 'none' : '';
+        if (panelCol) {
+            panelCol.className = on ? 'col-12' : 'col-12 col-md-7';
+        }
+        if (panelEl) panelEl.style.maxHeight = on ? '320px' : '220px';
+        if (!on && chartWrap) chartWrap.style.display = 'block';
+    }
+    function setCrumb(parts) {
+        if (!crumbEl) return;
+        if (!parts.length) { crumbEl.style.display = 'none'; crumbEl.innerHTML = ''; return; }
+        crumbEl.style.display = 'block';
+        crumbEl.innerHTML = parts.map(function (p) {
+            return p.go
+                ? '<a href="#" class="text-decoration-none" data-gap-go="' + p.go + '">' + esc(p.label) + '</a>'
+                : '<span class="text-muted">' + esc(p.label) + '</span>';
+        }).join(' <span class="text-muted">/</span> ');
+        crumbEl.querySelectorAll('[data-gap-go]').forEach(function (a) {
+            a.addEventListener('click', function (e) {
+                e.preventDefault();
+                const go = a.getAttribute('data-gap-go');
+                if (go === 'root') showRoot();
+                else if (go === 'status' && state.status) showStatus(state.status);
+                else if (go === 'subject' && state.status && state.subject) showSubject(state.status, state.subject);
+            });
+        });
+    }
+    function paintDonut(labels, data, colors, onClick) {
+        killChart();
+        setListMode(false);
+        if (chartWrap) chartWrap.style.display = 'block';
+        chart = new Chart(canvas, {
+            type: 'doughnut',
+            data: { labels: labels, datasets: [{ data: data, backgroundColor: colors, borderWidth: 1 }] },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '55%',
+                plugins: { legend: { display: false }, tooltip: { enabled: true } },
+                onClick: onClick || null,
+            },
+        });
+        canvas.style.cursor = onClick ? 'pointer' : 'default';
+    }
+    function renderPanel(html) {
+        if (panelEl) panelEl.innerHTML = html;
+    }
+    function trunc(t, n) {
+        t = String(t || '');
+        return t.length > n ? t.slice(0, n - 1) + '…' : t;
+    }
+    function outOfLabel(s) {
+        const n = s.count || 0;
+        const total = s.total || s.cohort || 0;
+        if (!total) return String(n);
+        return n + ' out of ' + total;
+    }
+
+    function showRoot() {
+        state = { status: null, subject: null };
+        setCrumb([]);
+        setListMode(false);
+        if (captionEl) captionEl.innerHTML = rootCaption;
+        const labels = [], data = [], colors = [];
+        STATUS_ORDER.forEach(function (s) {
+            const n = overall[s.code] || 0;
+            if (n > 0) { labels.push(s.label); data.push(n); colors.push(s.color); }
+        });
+        paintDonut(labels, data, colors, function (evt, els) {
+            if (!els.length) return;
+            showStatus(chart.data.labels[els[0].index]);
+        });
+        const top = ga.top_statements || [];
+        if (!top.length) {
+            renderPanel('<p class="small text-muted mb-0">Click a donut slice to explore by subject and statement.</p>');
+            return;
+        }
+        renderPanel(
+            '<div class="small fw-semibold mb-1 text-muted">Biggest gaps (by statement)</div>' +
+            '<div class="list-group list-group-flush">' +
+            top.map(function (st) {
+                return '<button type="button" class="list-group-item list-group-item-action px-0 py-1 small text-start gap-w-top"' +
+                    ' data-status="' + esc(st.status) + '" data-subject="' + esc(st.subject) + '" data-stmt="' + st.id + '">' +
+                    '<div class="d-flex justify-content-between gap-2 align-items-start">' +
+                    '<span class="text-truncate pe-1" title="' + esc(st.text) + '">' + esc(trunc(st.text, 56)) + '</span>' +
+                    '<span class="badge flex-shrink-0" style="background:' + esc(st.color) + ';">' + st.count + '</span></div>' +
+                    '<div class="text-muted" style="font-size:0.7rem;">' + esc(st.subject) + ' · ' + esc(st.status) + '</div></button>';
+            }).join('') + '</div>'
+        );
+        panelEl.querySelectorAll('.gap-w-top').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                jumpToStatement(
+                    btn.getAttribute('data-status'),
+                    btn.getAttribute('data-subject'),
+                    parseInt(btn.getAttribute('data-stmt'), 10)
+                );
+            });
+        });
+    }
+
+    function showStatus(statusLabel) {
+        const st = drill.statuses && drill.statuses[statusLabel];
+        if (!st) return;
+        state = { status: statusLabel, subject: null };
+        setCrumb([{ label: 'Overall', go: 'root' }, { label: statusLabel }]);
+        setListMode(false);
+        if (captionEl) captionEl.innerHTML = 'By subject · click for statements';
+        const groups = st.groups || [];
+        paintDonut(
+            groups.map(function (g) { return g.name; }),
+            groups.map(function (g) { return g.count; }),
+            groups.map(function () { return st.color; }),
+            function (evt, els) {
+                if (!els.length) return;
+                showSubject(statusLabel, groups[els[0].index]);
+            }
+        );
+        renderPanel(
+            '<div class="small fw-semibold mb-1">' + esc(statusLabel) + ' by subject</div>' +
+            '<div class="list-group list-group-flush">' +
+            groups.map(function (g, i) {
+                return '<button type="button" class="list-group-item list-group-item-action px-0 py-1 small d-flex justify-content-between gap-w-subj" data-idx="' + i + '">' +
+                    '<span class="text-truncate">' + esc(g.name) + '</span>' +
+                    '<span class="badge text-bg-secondary">' + g.count + '</span></button>';
+            }).join('') + '</div>'
+        );
+        panelEl.querySelectorAll('.gap-w-subj').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                showSubject(statusLabel, groups[parseInt(btn.getAttribute('data-idx'), 10)]);
+            });
+        });
+    }
+
+    function showSubject(statusLabel, group) {
+        if (!group) return;
+        state = { status: statusLabel, subject: group };
+        setCrumb([
+            { label: 'Overall', go: 'root' },
+            { label: statusLabel, go: 'status' },
+            { label: group.name },
+        ]);
+        killChart();
+        setListMode(true);
+        if (captionEl) captionEl.innerHTML = '';
+        const stmts = group.statements || [];
+        renderPanel(
+            '<div class="small fw-semibold mb-2">' + esc(statusLabel) + ' in ' + esc(group.name) +
+            ' <span class="text-muted fw-normal">· students in this status out of those assessed on the statement</span></div>' +
+            '<div class="list-group list-group-flush">' +
+            stmts.map(function (s, i) {
+                return '<button type="button" class="list-group-item list-group-item-action px-0 py-2 small text-start gap-w-stmt" data-idx="' + i + '">' +
+                    '<div class="d-flex justify-content-between gap-3 align-items-start">' +
+                    '<span class="pe-1" style="white-space:normal;" title="' + esc(s.text) + '">' + esc(s.text) + '</span>' +
+                    '<span class="text-nowrap flex-shrink-0 text-end">' +
+                    '<span class="fw-semibold">' + esc(outOfLabel(s)) + '</span>' +
+                    '</span></div></button>';
+            }).join('') + '</div>'
+        );
+        panelEl.querySelectorAll('.gap-w-stmt').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                showStatement(statusLabel, group, stmts[parseInt(btn.getAttribute('data-idx'), 10)]);
+            });
+        });
+    }
+
+    function showStatement(statusLabel, group, stmt) {
+        if (!stmt) return;
+        state = { status: statusLabel, subject: group };
+        setCrumb([
+            { label: 'Overall', go: 'root' },
+            { label: statusLabel, go: 'status' },
+            { label: group.name, go: 'subject' },
+            { label: 'Students' },
+        ]);
+        killChart();
+        setListMode(true);
+        if (captionEl) captionEl.innerHTML = '';
+        const students = stmt.students || [];
+        renderPanel(
+            '<div class="small mb-2">' +
+            '<div class="fw-semibold" style="white-space:normal;">' + esc(stmt.text) + '</div>' +
+            '<div class="text-muted">' + esc(outOfLabel(stmt)) + ' · click a name for progress</div></div>' +
+            '<div class="list-group list-group-flush">' +
+            students.map(function (s) {
+                return '<div class="list-group-item px-0 py-1 small d-flex justify-content-between align-items-center">' +
+                    '<a href="' + esc(s.url) + '" class="text-decoration-none text-truncate pe-2">' + esc(s.name) + '</a>' +
+                    (s.assess_url
+                        ? '<a href="' + esc(s.assess_url) + '" class="btn btn-outline-primary btn-sm py-0 flex-shrink-0">Assess</a>'
+                        : '') +
+                    '</div>';
+            }).join('') + '</div>'
+        );
+    }
+
+    function jumpToStatement(statusLabel, subjectName, stmtId) {
+        const st = drill.statuses && drill.statuses[statusLabel];
+        if (!st) return;
+        const group = (st.groups || []).find(function (g) { return g.name === subjectName; });
+        if (!group) { showStatus(statusLabel); return; }
+        const stmt = (group.statements || []).find(function (s) { return s.id === stmtId; });
+        if (stmt) showStatement(statusLabel, group, stmt);
+        else showSubject(statusLabel, group);
+    }
+
+    showRoot();
+})();
+</script>
 {% else %}
 <div class="text-center text-muted py-3">
-    <i class="bi bi-check-circle" style="font-size: 2rem;"></i>
-    <p class="small mb-0 mt-2">No data to show.</p>
+    <i class="bi bi-pie-chart" style="font-size: 2rem;"></i>
+    <p class="small mb-1 mt-2">No assessment marks in scope yet.</p>
+    {% if ga.analysis_url %}
+    <a href="{{ ga.analysis_url }}" class="small text-decoration-none">Open analysis <i class="bi bi-arrow-right"></i></a>
+    {% else %}
+    <p class="small mb-0">Assign a class or cover one to see class gaps.</p>
+    <a href="{% url 'staff:cover_class' %}" class="btn btn-outline-secondary btn-sm mt-2">
+        <i class="bi bi-arrow-left-right me-1"></i>Cover a class
+    </a>
+    {% endif %}
 </div>
 {% endif %}
 {% endwith %}

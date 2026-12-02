@@ -1,5 +1,7 @@
 from django import template
 
+from writer.html_utils import content_to_html
+
 register = template.Library()
 
 
@@ -9,3 +11,9 @@ def get(dictionary, key):
     if dictionary is None:
         return None
     return dictionary.get(key)
+
+
+@register.filter
+def content_html(value):
+    """Render plain text or simple HTML safely for display."""
+    return content_to_html(value or "")

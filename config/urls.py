@@ -17,6 +17,7 @@ urlpatterns = [
     path("reports/", include("reports.urls")),
     path("notifications/", include("notifications.urls")),
     path("evidence/", include("evidence.urls")),
+    path("writer/", include("writer.urls")),
     path("", include("core.urls")),
 ]
 

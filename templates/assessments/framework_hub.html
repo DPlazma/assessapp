@@ -6,7 +6,7 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
         <h4 class="mb-0"><i class="bi bi-diagram-3 text-primary me-1"></i>Assessment Frameworks</h4>
-        <small class="text-muted">Browse, create, and assign frameworks to classes or students</small>
+        <small class="text-muted">Browse frameworks, read teacher guides, and assign to classes or students</small>
     </div>
     <div class="d-flex gap-2">
         <a href="{% url 'assessments:create_framework' %}" class="btn btn-primary btn-sm">
@@ -38,7 +38,7 @@
             <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start mb-2">
                     <h6 class="card-title mb-0">
-                        <a href="{% url 'assessments:framework_detail' item.framework.pk %}"
+                        <a href="{% url 'assessments:framework_guide' item.framework.pk %}"
                            class="text-decoration-none stretched-link">
                             {{ item.framework.name }}
                         </a>
@@ -56,6 +56,18 @@
                 {% if item.framework.description %}
                 <p class="card-text text-muted small mb-2">{{ item.framework.description|truncatechars:120 }}</p>
                 {% endif %}
+                <div class="d-flex flex-wrap gap-2 mb-2 position-relative" style="z-index: 2;">
+                    <a href="{% url 'assessments:framework_guide' item.framework.pk %}"
+                       class="badge text-decoration-none bg-primary bg-opacity-10 text-primary border border-primary">
+                        <i class="bi bi-journal-text me-1"></i>Guide
+                    </a>
+                    {% if is_slt or is_subject_lead %}
+                    <a href="{% url 'assessments:framework_detail' item.framework.pk %}"
+                       class="badge text-decoration-none bg-light text-dark border">
+                        <i class="bi bi-bricks me-1"></i>Manage
+                    </a>
+                    {% endif %}
+                </div>
                 <div class="d-flex flex-wrap gap-2 mb-2">
                     {% if item.is_mapp %}
                     <span class="badge bg-success bg-opacity-10 text-success border border-success">

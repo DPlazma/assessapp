@@ -11,7 +11,7 @@ class StaffProfile(models.Model):
         ("ta", "Teaching Assistant"),
         ("hlta", "HLTA"),
         ("subject_lead", "Subject Lead"),
-        ("pathway_lead", "Pathway Lead"),
+        ("pathway_lead", "Group Lead"),
         ("slt", "Senior Leadership Team"),
     ]
 
@@ -28,15 +28,10 @@ class StaffProfile(models.Model):
         help_text="Arbor Staff ID (matches Entra Employee ID without the 'Stf_' prefix).",
     )
     lead_pathway = models.CharField(
-        max_length=4,
+        max_length=32,
         blank=True,
-        choices=[
-            ("PREP", "Preparations"),
-            ("EXP", "Explorers"),
-            ("FUT", "Futures"),
-            ("HOR", "Horizons"),
-        ],
-        help_text="For Pathway Leads: which pathway they oversee.",
+        default="",
+        help_text="For Pathway/House leads: which class-organisation group they oversee.",
     )
 
     class Meta:

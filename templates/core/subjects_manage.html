@@ -14,7 +14,7 @@
 <h3 class="mb-1"><i class="bi bi-book me-2"></i>Subjects</h3>
 <p class="text-muted">
     Subjects are taught areas (Maths, English, etc). For each subject you can
-    set which pathways and phases it applies to, change its display order,
+    set which {{ grouping_label_plural|default:"pathways"|lower }} and phases it applies to, change its display order,
     and toggle whether it's currently in use.
 </p>
 
@@ -34,7 +34,7 @@
                     <th style="width: 5em;">Order</th>
                     <th>Name</th>
                     <th style="width: 7em;">Short</th>
-                    <th>Pathways</th>
+                    <th>{{ grouping_label_plural|default:"Pathways" }}</th>
                     <th>Phases</th>
                     <th>Leads</th>
                     <th class="text-center">Active</th>

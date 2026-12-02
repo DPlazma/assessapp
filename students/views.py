@@ -28,18 +28,23 @@ def student_detail(request, pk):
     return redirect(student_landing_url(request.user, student))
 
 
-def _build_statement_grid(records):
+def _build_statement_grid(records, baselines=None):
     """Build a per-statement, per-date status grid keyed by statement.
 
     ``records`` is an iterable of ``AssessmentRecord`` (already filtered and
-    ordered by assessed_date, created_at). Returns ``(all_dates, grid)`` where
-    ``grid`` is a list of ``{"subject": name, "statements": [...]}``. Each row
-    is keyed by the statement, with one cell per date showing the status and
-    whether it improved / regressed relative to the previous assessment.
+    ordered by assessed_date, created_at). ``baselines`` is an optional
+    ``{statement_id: AssessmentRecord}`` of the latest mark *before* the
+    filtered window (e.g. end of previous year), shown as a leading "Prior"
+    column so regressions from year-start are visible.
+
+    Returns ``(all_dates, grid, has_baseline)`` where ``grid`` is a list of
+    ``{"subject": name, "topics": [{"name", "statements", "mark_dates"}],
+    "mark_dates": [...]}``.
     """
     from collections import OrderedDict
 
     STATUS_ORDER = {"NYA": 0, "EME": 1, "DEV": 2, "SEC": 3}
+    baselines = baselines or {}
 
     # Keep the latest record per (statement, date).
     latest_map = {}
@@ -57,18 +62,84 @@ def _build_statement_grid(records):
         sid = r.statement_id
         if sid not in stmt_date_map:
             stmt_date_map[sid] = {}
-            stmt_info[sid] = (
-                r.statement.statement_text, r.statement.area.subject.name
-            )
+            area = r.statement.area
+            sub = r.statement.sub_area
+            stmt_info[sid] = {
+                "text": r.statement.statement_text,
+                "subject": area.subject.name,
+                "topic": area.name,
+                "area_order": area.order,
+                "sub_order": sub.order if sub else -1,
+                "stmt_order": r.statement.order,
+            }
         stmt_date_map[sid][r.assessed_date] = (r.status, r.get_status_display())
 
+    # Include statements that only have a prior-year baseline (not yet
+    # reassessed in the current window).
+    for sid, br in baselines.items():
+        if sid not in stmt_info:
+            area = br.statement.area
+            sub = br.statement.sub_area
+            stmt_info[sid] = {
+                "text": br.statement.statement_text,
+                "subject": area.subject.name,
+                "topic": area.name,
+                "area_order": area.order,
+                "sub_order": sub.order if sub else -1,
+                "stmt_order": br.statement.order,
+            }
+            stmt_date_map.setdefault(sid, {})
+
+    has_baseline = bool(baselines)
+
+    # subject → topic → [row dicts still being built]
+    # Keep insertion order by sorting statement ids once.
+    ordered_sids = sorted(
+        stmt_date_map.keys(),
+        key=lambda sid: (
+            stmt_info[sid]["subject"],
+            stmt_info[sid]["area_order"],
+            stmt_info[sid]["topic"],
+            stmt_info[sid]["sub_order"],
+            stmt_info[sid]["stmt_order"],
+            sid,
+        ),
+    )
+
     grid_by_subject = OrderedDict()
-    for sid, dates in stmt_date_map.items():
-        text, subj_name = stmt_info[sid]
+    for sid in ordered_sids:
+        dates = stmt_date_map[sid]
+        info = stmt_info[sid]
+        subj_name = info["subject"]
+        topic_name = info["topic"]
         if subj_name not in grid_by_subject:
-            grid_by_subject[subj_name] = []
+            grid_by_subject[subj_name] = OrderedDict()
+        if topic_name not in grid_by_subject[subj_name]:
+            grid_by_subject[subj_name][topic_name] = []
+
         cells = []
         prev_status = None
+
+        if has_baseline:
+            br = baselines.get(sid)
+            if br:
+                b_status = br.status
+                cells.append({
+                    "date": br.assessed_date,
+                    "status": b_status,
+                    "display": br.get_status_display(),
+                    "has_data": True,
+                    "change": "baseline",
+                    "is_baseline": True,
+                })
+                prev_status = b_status
+            else:
+                cells.append({
+                    "has_data": False,
+                    "carried": None,
+                    "is_baseline": True,
+                })
+
         for d in all_dates:
             if d in dates:
                 status, display = dates[d]
@@ -82,18 +153,44 @@ def _build_statement_grid(records):
                     change = "same"
                 cells.append({
                     "date": d, "status": status, "display": display,
-                    "has_data": True, "change": change,
+                    "has_data": True, "change": change, "is_baseline": False,
                 })
                 prev_status = status
             else:
-                cells.append({"has_data": False, "carried": prev_status})
-        grid_by_subject[subj_name].append({"text": text, "cells": cells})
+                cells.append({
+                    "has_data": False,
+                    "carried": prev_status,
+                    "is_baseline": False,
+                })
+        mark_dates = [d.isoformat() for d in all_dates if d in dates]
+        grid_by_subject[subj_name][topic_name].append({
+            "id": sid,
+            "text": info["text"],
+            "cells": cells,
+            "mark_dates": mark_dates,
+        })
 
-    grid = [
-        {"subject": name, "statements": stmts}
-        for name, stmts in grid_by_subject.items()
-    ]
-    return all_dates, grid
+    grid = []
+    for subj_name, topics_map in grid_by_subject.items():
+        topics = []
+        for topic_name, stmts in topics_map.items():
+            topic_dates = sorted({d for s in stmts for d in s["mark_dates"]})
+            topics.append({
+                "name": topic_name,
+                "statements": stmts,
+                "mark_dates": topic_dates,
+                "stmt_ids": [s["id"] for s in stmts],
+            })
+        subj_dates = sorted({d for t in topics for d in t["mark_dates"]})
+        grid.append({
+            "subject": subj_name,
+            "topics": topics,
+            # Keep flat statements for any older template paths
+            "statements": [s for t in topics for s in t["statements"]],
+            "mark_dates": subj_dates,
+            "stmt_ids": [s["id"] for t in topics for s in t["statements"]],
+        })
+    return all_dates, grid, has_baseline
 
 
 @login_required
@@ -163,9 +260,10 @@ def student_progress(request, pk):
             FrameworkAssignment.objects.filter(class_group=student.class_group)
             .values_list("framework_id", flat=True)
         )
+    # Include subjects from assigned frameworks even if marked inactive
+    # (e.g. EYFS used only for some pupils).
     subjects = (
         Subject.objects.filter(
-            is_active=True,
             assessment_areas__framework_id__in=assigned_fw_ids,
         )
         .distinct()
@@ -405,7 +503,9 @@ def student_progress(request, pk):
 
         records_qs = (
             AssessmentRecord.objects.filter(student=student)
-            .select_related("statement__area__subject", "assessed_by")
+            .select_related(
+                "statement__area__subject", "statement__sub_area", "assessed_by"
+            )
             .order_by("assessed_date", "created_at")
         )
 
@@ -448,60 +548,39 @@ def student_progress(request, pk):
                 "statement": record.statement.statement_text,
             })
 
-        # Statement Progress Grid
-        all_dates = sorted(set(r.assessed_date for r in deduped))
-
-        stmt_date_map = {}
-        stmt_info = {}
-        for r in deduped:
-            sid = r.statement_id
-            if sid not in stmt_date_map:
-                stmt_date_map[sid] = {}
-                stmt_info[sid] = (
-                    r.statement.statement_text, r.statement.area.subject.name
+        # Prior-period baseline (e.g. end of last year) for change detection
+        baselines = {}
+        if date_from:
+            baseline_qs = (
+                AssessmentRecord.objects.filter(
+                    student=student,
+                    assessed_date__lt=date_from,
                 )
-            stmt_date_map[sid][r.assessed_date] = (r.status, r.get_status_display())
+                .select_related(
+                    "statement__area__subject", "statement__sub_area"
+                )
+                .order_by("statement_id", "-assessed_date", "-created_at")
+            )
+            for r in baseline_qs:
+                if selected_subject and r.statement.area.subject_id != selected_subject.pk:
+                    continue
+                if r.statement_id not in baselines:
+                    baselines[r.statement_id] = r
 
-        grid_by_subject = OrderedDict()
-        for sid, dates in stmt_date_map.items():
-            text, subj_name = stmt_info[sid]
-            if subj_name not in grid_by_subject:
-                grid_by_subject[subj_name] = []
-            cells = []
-            prev_status = None
-            for d in all_dates:
-                if d in dates:
-                    status, display = dates[d]
-                    if prev_status is None:
-                        change = "new"
-                    elif STATUS_ORDER[status] > STATUS_ORDER[prev_status]:
-                        change = "improved"
-                    elif STATUS_ORDER[status] < STATUS_ORDER[prev_status]:
-                        change = "regressed"
-                    else:
-                        change = "same"
-                    cells.append({
-                        "date": d, "status": status, "display": display,
-                        "has_data": True, "change": change,
-                    })
-                    prev_status = status
-                else:
-                    cells.append({"has_data": False, "carried": prev_status})
-            grid_by_subject[subj_name].append({"text": text, "cells": cells})
+        all_dates, progress_grid, tracker_has_baseline = _build_statement_grid(
+            deduped, baselines=baselines
+        )
 
-        progress_grid = [
-            {"subject": name, "statements": stmts}
-            for name, stmts in grid_by_subject.items()
-        ]
-
-        # Activity Timeline
+        # Activity Timeline — compare against baselines so first in-period
+        # mark can show as regression/improvement vs year-start.
+        baseline_status = {sid: br.status for sid, br in baselines.items()}
         stmt_history = {}
         timeline_map = OrderedDict()
 
         for r in deduped:
             d = r.assessed_date
             sid = r.statement_id
-            prev = stmt_history.get(sid)
+            prev = stmt_history.get(sid, baseline_status.get(sid))
 
             if prev is None:
                 change_type = "new"
@@ -553,6 +632,10 @@ def student_progress(request, pk):
             "current_counts": current_counts,
             "total_assessed": total_assessed,
             "total_improvements": total_improvements,
+            "tracker_has_baseline": tracker_has_baseline,
+            "tracker_baseline_label": (
+                f"Prior to {date_from.strftime('%-d %b %Y')}" if date_from else ""
+            ),
         })
 
     # ==================================================================
@@ -610,46 +693,43 @@ def student_progress(request, pk):
         }
 
         statement_meta = {
-            sid_: (area_id, subject_id, sub_order)
-            for sid_, area_id, subject_id, sub_order in AssessmentStatement.objects.filter(
+            sid_: (area_id, subject_id, sub_order, fw_id)
+            for sid_, area_id, subject_id, sub_order, fw_id in AssessmentStatement.objects.filter(
                 area__framework_id__in=assigned_fw_ids,
-            ).values_list("pk", "area_id", "area__subject_id", "sub_area__order")
+            ).values_list(
+                "pk", "area_id", "area__subject_id", "sub_area__order", "area__framework_id"
+            )
         }
 
-        # If this student has framework personalisation, only count selected
-        # statements so unrelated levels do not inflate NYA totals.
-        personalised_stmt_ids = None  # None means "no personalisation filter"
-        pf_list = list(
-            PersonalisedFramework.objects.filter(
-                student=student,
-                framework_id__in=assigned_fw_ids,
-            ).prefetch_related("statements")
-        )
-        if pf_list:
-            selected_stmt_ids = set()
-            for pf in pf_list:
-                stmt_ids = set(pf.statements.values_list("pk", flat=True))
-                if stmt_ids:
-                    selected_stmt_ids |= stmt_ids
-            if selected_stmt_ids:
-                personalised_stmt_ids = selected_stmt_ids
+        # Per-framework personalisation: selecting statements in EYFS must not
+        # hide English/Maths (or any other framework's) statements.
+        personalised_by_fw = {}
+        for pf in PersonalisedFramework.objects.filter(
+            student=student,
+            framework_id__in=assigned_fw_ids,
+        ).prefetch_related("statements"):
+            stmt_ids = set(pf.statements.values_list("pk", flat=True))
+            if stmt_ids:
+                personalised_by_fw[pf.framework_id] = stmt_ids
 
         def _visible_statement_ids(statement_ids):
             ids = list(statement_ids)
             visible = []
             for sid_ in ids:
-                if personalised_stmt_ids is not None and sid_ not in personalised_stmt_ids:
-                    continue
-                area_id, subject_id, sub_order = statement_meta.get(
-                    sid_, (None, None, None)
+                area_id, subject_id, sub_order, fw_id = statement_meta.get(
+                    sid_, (None, None, None, None)
                 )
+                selected = personalised_by_fw.get(fw_id)
+                if selected is not None and sid_ not in selected:
+                    continue
                 level_floor = area_level_floor.get(area_id)
                 if level_floor is None:
                     level_floor = subject_level_floor.get(subject_id)
                 if level_floor is not None:
                     # Once we can infer a current working level, only include
-                    # that level's statements in summary counts.
-                    if sub_order is None or sub_order != level_floor:
+                    # that level's statements in summary counts. Statements with
+                    # no level (e.g. Topic 0) stay visible.
+                    if sub_order is not None and sub_order != level_floor:
                         continue
                 visible.append(sid_)
             return visible
@@ -693,6 +773,7 @@ def student_progress(request, pk):
             return ("entry level" in name.lower(), order if order is not None else 0, name.lower())
 
         # ── Per-subject RAG breakdown (always all assigned subjects, for grid + bar) ──
+        # Include subjects with no marks yet so staff still see Record buttons.
         subject_summaries = []
         for subject in subjects:
             stmt_ids = AssessmentStatement.objects.filter(
@@ -700,8 +781,6 @@ def student_progress(request, pk):
                 area__framework_id__in=assigned_fw_ids,
             ).values_list("pk", flat=True)
             counts, total = _counts_for(stmt_ids)
-            if total == 0:
-                continue
             subject_summaries.append({
                 "subject": subject,
                 "total": total,
@@ -910,7 +989,9 @@ def student_progress(request, pk):
                 student=student,
                 statement__area__framework_id__in=assigned_fw_ids,
             )
-            .select_related("statement__area__subject", "assessed_by")
+            .select_related(
+                "statement__area__subject", "statement__sub_area", "assessed_by"
+            )
             .order_by("assessed_date", "created_at")
         )
         if date_from:
@@ -921,7 +1002,35 @@ def student_progress(request, pk):
             tracker_qs = tracker_qs.filter(statement__area=focus_area)
         elif focus_subject:
             tracker_qs = tracker_qs.filter(statement__area__subject=focus_subject)
-        tracker_dates, tracker_grid = _build_statement_grid(tracker_qs)
+
+        # Baseline: latest mark before the filtered window (e.g. end of last
+        # year) so a drop in the first mark of this period shows as regression.
+        baselines = {}
+        if date_from:
+            baseline_qs = (
+                AssessmentRecord.objects.filter(
+                    student=student,
+                    statement__area__framework_id__in=assigned_fw_ids,
+                    assessed_date__lt=date_from,
+                )
+                .select_related(
+                    "statement__area__subject", "statement__sub_area"
+                )
+                .order_by("statement_id", "-assessed_date", "-created_at")
+            )
+            if focus_area:
+                baseline_qs = baseline_qs.filter(statement__area=focus_area)
+            elif focus_subject:
+                baseline_qs = baseline_qs.filter(
+                    statement__area__subject=focus_subject
+                )
+            for r in baseline_qs:
+                if r.statement_id not in baselines:
+                    baselines[r.statement_id] = r
+
+        tracker_dates, tracker_grid, tracker_has_baseline = _build_statement_grid(
+            tracker_qs, baselines=baselines
+        )
 
         context.update({
             "subject_summaries": subject_summaries,
@@ -947,6 +1056,10 @@ def student_progress(request, pk):
             "cached_ai_patterns": request.session.get(f'ai_patterns_{student.pk}', ''),
             "tracker_dates": tracker_dates,
             "tracker_grid": tracker_grid,
+            "tracker_has_baseline": tracker_has_baseline,
+            "tracker_baseline_label": (
+                f"Prior to {date_from.strftime('%-d %b %Y')}" if date_from else ""
+            ),
         })
 
     if active_view == "summary" and (
@@ -1275,6 +1388,8 @@ def learning_journey_pdf(request, pk):
             ai_narrative = f'<div class="ai-narrative">{reply}</div>'
 
     context["ai_narrative"] = ai_narrative
+    from core.models import branding_context
+    context.update(branding_context())
 
     html_string = render_to_string("pdf/student_journey.html", context)
     pdf = weasyprint.HTML(string=html_string).write_pdf()

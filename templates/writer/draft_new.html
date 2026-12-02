@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}New EOY Report — AssessApp{% endblock %}
+
+{% block content %}
+{% include "writer/_author_nav.html" %}
+
+<div class="mb-3">
+    <a href="{% url 'writer:draft_list' %}" class="text-decoration-none">
+        <i class="bi bi-arrow-left me-1"></i>Back to reports
+    </a>
+</div>
+
+<h4 class="mb-3">New end-of-year report</h4>
+{% if year %}<p class="text-muted">Academic year: <strong>{{ year.name }}</strong></p>{% endif %}
+
+<form method="post" class="card">
+    {% csrf_token %}
+    <div class="card-body">
+        <div class="mb-3">
+            <label class="form-label" for="student_id">Student</label>
+            <select name="student_id" id="student_id" class="form-select" required>
+                <option value="">Select student…</option>
+                {% for s in students %}
+                <option value="{{ s.pk }}">{{ s.full_name }}{% if s.class_group %} — {{ s.class_group }}{% endif %}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="template_id">Template</label>
+            <select name="template_id" id="template_id" class="form-select" required>
+                <option value="">Select template…</option>
+                {% for t in templates %}
+                <option value="{{ t.pk }}">{{ t.name }}{% if t.pathway %} ({{ t.get_pathway_display }}){% endif %}</option>
+                {% endfor %}
+            </select>
+            {% if not templates %}
+            <div class="form-text text-danger">
+                No active templates.
+                {% if is_slt or is_pathway_lead %}
+                <a href="{% url 'writer:template_new' %}">Create one</a>.
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+        <div class="mb-3">
+            <label class="form-label" for="title">Title (optional)</label>
+            <input type="text" class="form-control" name="title" id="title" maxlength="255"
+                   placeholder="Defaults to EOY Report — Student — Year">
+        </div>
+        <button type="submit" class="btn btn-primary" {% if not templates %}disabled{% endif %}>
+            Create draft
+        </button>
+    </div>
+</form>
+{% endblock %}

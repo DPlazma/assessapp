@@ -7,6 +7,12 @@ urlpatterns = [
     # ── Frameworks hub ──
     path("frameworks/", views.framework_hub, name="framework_hub"),
     path("frameworks/<int:framework_id>/", views.framework_detail, name="framework_detail"),
+    path("frameworks/<int:framework_id>/guide/", views.framework_guide, name="framework_guide"),
+    path(
+        "frameworks/<int:framework_id>/guide/edit/",
+        views.framework_guide_edit,
+        name="framework_guide_edit",
+    ),
     path("frameworks/<int:framework_id>/assign/", views.framework_assign, name="framework_assign"),
     path("frameworks/assignment/<int:assignment_id>/remove/", views.framework_unassign, name="framework_unassign"),
     path("frameworks/mapp-configure/", views.mapp_configure, name="mapp_configure"),
@@ -43,6 +49,11 @@ urlpatterns = [
         views.record_assessment,
         name="record_assessment",
     ),
+    path(
+        "record/<int:student_id>/<int:statement_id>/comment/",
+        views.save_assessment_comment,
+        name="save_assessment_comment",
+    ),
     # Bulk mode: select a statement → mark all students in class
     path(
         "bulk/<int:class_id>/<int:statement_id>/",
@@ -73,6 +84,7 @@ urlpatterns = [
     path("snapshot/create/", views.create_snapshot, name="create_snapshot"),
     # Class progress
     path("class/<int:class_id>/progress/", views.class_progress, name="class_progress"),
+    path("class/<int:class_id>/analysis/", views.class_analysis, name="class_analysis"),
     path("class/<int:class_id>/progress/export/excel/", views.class_progress_export_excel, name="class_progress_export_excel"),
     path("class/<int:class_id>/progress/export/pdf/", views.class_progress_export_pdf, name="class_progress_export_pdf"),
     # Whole-school progress (SLT / subject leads)

@@ -5,6 +5,7 @@ app_name = "core"
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("mark-changes/", views.mark_changes, name="mark_changes"),
     path("switch-year/", views.switch_academic_year, name="switch_academic_year"),
     path("search/", views.search_global, name="search"),
     path("dashboard/save-layout/", views.save_widget_layout, name="save_widget_layout"),
@@ -13,6 +14,7 @@ urlpatterns = [
     path("dashboard/reset-layout/", views.reset_widget_layout, name="reset_widget_layout"),
     path("insights/class/<int:class_id>/", views.class_insight_generate, name="class_insight"),
     path("setup/", views.setup_hub, name="setup_hub"),
+    path("setup/school/", views.school_settings, name="school_settings"),
     path("setup/classes/", views.classes_manage, name="classes_manage"),
     path("setup/subjects/", views.subjects_manage, name="subjects_manage"),
     path("setup/users/", views.users_manage, name="users_manage"),

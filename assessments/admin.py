@@ -10,6 +10,8 @@ from .models import (
     AssessmentSnapshot,
     FrameworkAssignment,
     PersonalisedFramework,
+    FrameworkGuideSection,
+    FrameworkAttachment,
 )
 
 
@@ -31,15 +33,60 @@ class StatementResource(resources.ModelResource):
         fields = ("id", "area", "statement_text", "order")
 
 
+class FrameworkGuideSectionInline(admin.TabularInline):
+    model = FrameworkGuideSection
+    extra = 0
+    fields = ["title", "body", "order"]
+
+
+class FrameworkAttachmentInline(admin.TabularInline):
+    model = FrameworkAttachment
+    extra = 0
+    fields = ["title", "file", "order"]
+    readonly_fields = []
+
+
 @admin.register(AssessmentFramework)
 class AssessmentFrameworkAdmin(admin.ModelAdmin):
-    list_display = ["name", "is_active", "area_count"]
-    list_filter = ["is_active"]
+    list_display = [
+        "name",
+        "assessment_mode",
+        "is_active",
+        "area_count",
+        "guide_section_count",
+        "custom_labels",
+    ]
+    list_filter = ["is_active", "assessment_mode"]
+    fieldsets = (
+        (None, {"fields": ("name", "description", "is_active", "assessment_mode")}),
+        (
+            "Status labels (optional)",
+            {
+                "description": (
+                    "Override display names for this framework only. "
+                    "Codes stay NYA / EME / DEV / SEC school-wide. "
+                    "Tick-off mode only uses Not started and Done."
+                ),
+                "fields": ("label_nya", "label_eme", "label_dev", "label_sec"),
+            },
+        ),
+    )
+    inlines = [FrameworkGuideSectionInline, FrameworkAttachmentInline]
 
     def area_count(self, obj):
         return obj.areas.count()
 
     area_count.short_description = "Areas"
+
+    def guide_section_count(self, obj):
+        return obj.guide_sections.count()
+
+    guide_section_count.short_description = "Guide sections"
+
+    def custom_labels(self, obj):
+        return "Yes" if obj.has_custom_status_labels else "—"
+
+    custom_labels.short_description = "Custom marks"
 
 
 @admin.register(AssessmentArea)

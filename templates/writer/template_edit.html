@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}{% if template_obj %}Edit{% else %}New{% endif %} template — AssessApp{% endblock %}
+
+{% block content %}
+{% include "writer/_author_nav.html" with can_manage_templates=True %}
+
+<div class="mb-3">
+    <a href="{% url 'writer:template_list' %}" class="text-decoration-none">
+        <i class="bi bi-arrow-left me-1"></i>Back to templates
+    </a>
+</div>
+
+<form method="post" enctype="multipart/form-data" id="report-editor-form" data-policy-id="{% if template_obj %}{{ template_obj.pk }}{% else %}new{% endif %}">
+    {% csrf_token %}
+    <input type="hidden" name="body_json" id="pe-body-json" value="">
+
+    <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+        <h4 class="mb-0">{% if template_obj %}Edit template{% else %}New template{% endif %}</h4>
+        <button type="submit" class="btn btn-sm btn-primary">
+            <i class="bi bi-save me-1"></i>Save template
+        </button>
+    </div>
+
+    <div class="row g-4">
+        <div class="col-lg-8">
+            <div class="card mb-3">
+                <div class="card-body">
+                    <div class="mb-3">
+                        <label class="form-label" for="name">Name</label>
+                        <input type="text" class="form-control" name="name" id="name" required maxlength="120"
+                               value="{% if template_obj %}{{ template_obj.name }}{% endif %}">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="description">Description</label>
+                        <textarea class="form-control" name="description" id="description" rows="2">{% if template_obj %}{{ template_obj.description }}{% endif %}</textarea>
+                    </div>
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label class="form-label" for="organisation_name">Organisation</label>
+                            <input type="text" class="form-control" name="organisation_name" id="organisation_name"
+                                   value="{% if template_obj %}{{ template_obj.organisation_name }}{% else %}{{ school_name|default:'Your School' }}{% endif %}">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="pathway">Pathway</label>
+                            <select class="form-select" name="pathway" id="pathway">
+                                <option value="">All pathways</option>
+                                {% for code, label in pathway_choices %}
+                                <option value="{{ code }}" {% if template_obj and template_obj.pathway == code %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="header_text">Header / tagline</label>
+                            <input type="text" class="form-control" name="header_text" id="header_text"
+                                   value="{% if template_obj %}{{ template_obj.header_text }}{% else %}End of Year Report{% endif %}">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="footer_text">Footer</label>
+                            <input type="text" class="form-control" name="footer_text" id="footer_text"
+                                   value="{% if template_obj %}{{ template_obj.footer_text }}{% endif %}">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="logo">Logo</label>
+                            <input type="file" class="form-control" name="logo" id="logo" accept="image/*">
+                            {% if template_obj and template_obj.logo %}
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="checkbox" name="clear_logo" value="1" id="clear_logo">
+                                <label class="form-check-label small" for="clear_logo">Remove current logo</label>
+                            </div>
+                            {% endif %}
+                        </div>
+                        <div class="col-md-6 d-flex align-items-end">
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" name="is_active" value="1" id="is_active"
+                                       {% if not template_obj or template_obj.is_active %}checked{% endif %}>
+                                <label class="form-check-label" for="is_active">Active</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-body">
+                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                        <h6 class="mb-0">Default body outline</h6>
+                        <div class="d-flex flex-wrap gap-2">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="pe-collapse-all">Collapse all</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="pe-expand-all">Expand all</button>
+                        </div>
+                    </div>
+                    <p class="form-text">Copied into each new student report created from this template.</p>
+                    <div id="pe-blocks"></div>
+                    <div class="d-flex flex-wrap gap-2 align-items-center mt-3 pt-3 border-top">
+                        <select class="form-select form-select-sm" id="pe-add-type" style="width: auto;">
+                            {% for key, meta in section_types.items %}
+                            <option value="{{ key }}">{{ meta.label }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="pe-add-block">
+                            <i class="bi bi-plus-lg me-1"></i>Add block
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-4">
+            <div class="card sticky-top" style="top: 1rem;">
+                <div class="card-header bg-white"><h6 class="mb-0">Outline</h6></div>
+                <div class="card-body" id="pe-outline"></div>
+            </div>
+        </div>
+    </div>
+</form>
+
+{{ initial_blocks|json_script:"pe-initial-blocks" }}
+{{ section_types|json_script:"pe-section-types" }}
+<script>
+    window.PE_MEDIA_URL = "{{ MEDIA_URL|default:'/media/' }}";
+</script>
+<script src="{% static 'js/report-editor.js' %}?v=1"></script>
+{% endblock %}

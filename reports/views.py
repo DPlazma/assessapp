@@ -20,6 +20,41 @@ from assessments.models import (
 )
 
 
+def _build_area_facets():
+    """Subject / framework / topic / level rows for live curriculum cross-filters.
+
+    One row per level within a topic; topics with no levels get a blank ``l``
+    so they still appear when filtering by subject/framework.
+    """
+    from collections import defaultdict
+
+    levels_by_area = defaultdict(list)
+    for row in (
+        SubArea.objects.exclude(name__exact="")
+        .values("area_id", "name")
+        .distinct()
+    ):
+        levels_by_area[row["area_id"]].append(row["name"])
+
+    facets = []
+    for area in (
+        AssessmentArea.objects.exclude(name__exact="")
+        .values("pk", "subject_id", "framework_id", "name")
+    ):
+        base = {
+            "s": area["subject_id"],
+            "f": area["framework_id"],
+            "t": area["name"],
+        }
+        levels = levels_by_area.get(area["pk"])
+        if levels:
+            for level in levels:
+                facets.append({**base, "l": level})
+        else:
+            facets.append({**base, "l": ""})
+    return facets
+
+
 def _get_filter_options(params=None, active_year=None):
     """Return all available filter values for the checkbox panel."""
 
@@ -56,9 +91,11 @@ def _get_filter_options(params=None, active_year=None):
         class_qs = class_qs.filter(academic_year=active_year)
         student_qs = student_qs.filter(class_group__academic_year=active_year)
 
+    from students.models import get_pathway_choices, get_phase_choices
+
     return {
-        "pathways": Student.PATHWAY_CHOICES,
-        "phases": Student.PHASE_CHOICES,
+        "pathways": get_pathway_choices(enabled_only=False),
+        "phases": get_phase_choices(),
         "class_groups": class_qs,
         "year_groups": sorted(
             student_qs.filter(year_group__isnull=False)
@@ -85,12 +122,7 @@ def _get_filter_options(params=None, active_year=None):
             .distinct()
             .order_by("name")
         ),
-        "area_facets": [
-            {"s": row["subject_id"], "f": row["framework_id"], "t": row["name"]}
-            for row in AssessmentArea.objects.exclude(name__exact="")
-            .values("subject_id", "framework_id", "name")
-            .distinct()
-        ],
+        "area_facets": _build_area_facets(),
         "levels": (
             level_sub_areas.exclude(name__exact="")
             .values_list("name", flat=True)
@@ -399,7 +431,10 @@ def _cohort_effective_params(request):
 
         if profile and not defaulted and profile.is_pathway_lead and profile.lead_pathway:
             params.setlist("pathway", [profile.lead_pathway])
-            applied.append(f"Your pathway: {dict(Student.PATHWAY_CHOICES).get(profile.lead_pathway, profile.lead_pathway)}")
+            from students.models import pathway_display
+            applied.append(
+                f"Your group: {pathway_display(profile.lead_pathway) or profile.lead_pathway}"
+            )
             defaulted = True
 
         if not defaulted:
@@ -561,13 +596,22 @@ def cohort_update_cell(request):
     if status not in dict(AssessmentRecord.STATUS_CHOICES):
         return JsonResponse({"ok": False, "error": "Invalid status"}, status=400)
 
-    AssessmentRecord.objects.create(
+    # Carry forward any real comment; never invent system text here.
+    latest = (
+        AssessmentRecord.objects.filter(student=student, statement=statement)
+        .order_by("-assessed_date", "-created_at")
+        .first()
+    )
+    notes = (latest.notes or "").strip() if latest else ""
+    if notes == "Updated from cohort report.":
+        notes = ""
+
+    AssessmentRecord.upsert_status(
         student=student,
         statement=statement,
         status=status,
-        assessed_by=request.user,
-        assessed_date=timezone.now().date(),
-        notes="Updated from cohort report.",
+        user=request.user,
+        notes=notes,
     )
 
     return JsonResponse({
@@ -893,11 +937,14 @@ def cohort_export_pdf(request):
     time_label = _cohort_time_label(date_from, date_to, time_filters)
     stmt_headers = [s.statement_text[:30] for s in statements]
 
+    from core.models import branding_context
+
     context = {
         "rows": rows,
         "stmt_headers": stmt_headers,
         "time_label": time_label,
         "today": timezone.now().date(),
+        **branding_context(),
     }
     html_string = render_to_string("pdf/cohort_report.html", context)
     pdf = weasyprint.HTML(string=html_string).write_pdf()
@@ -978,11 +1025,14 @@ def subject_progress_export_pdf(request):
 
     time_label = _time_label(date_from, date_to, time_filters)
 
+    from core.models import branding_context
+
     context = {
         "subject_data": subject_data,
         "num_students": len(student_ids),
         "time_label": time_label,
         "today": timezone.now().date(),
+        **branding_context(),
     }
     html_string = render_to_string("pdf/subject_progress.html", context)
     pdf = weasyprint.HTML(string=html_string).write_pdf()

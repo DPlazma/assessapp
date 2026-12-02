@@ -16,14 +16,16 @@ def slt_required(view_func):
 
 
 def slt_or_subject_lead_required(view_func):
-    """Restrict access to SLT or Subject Lead users."""
+    """Restrict access to SLT, subject leads, or pathway leads."""
 
     @wraps(view_func)
     def _wrapped(request, *args, **kwargs):
         profile = getattr(request.user, "staffprofile", None)
-        if not profile or not (profile.is_slt or profile.is_subject_lead):
+        if not profile or not (
+            profile.is_slt or profile.is_subject_lead or profile.is_pathway_lead
+        ):
             return HttpResponseForbidden(
-                "Only SLT members or subject leads can access this page."
+                "Only SLT members, subject leads, or pathway leads can access this page."
             )
         return view_func(request, *args, **kwargs)
 

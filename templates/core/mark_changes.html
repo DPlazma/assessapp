@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}Latest Mark Changes — AssessApp{% endblock %}
+{% block breadcrumb %}
+<nav aria-label="breadcrumb" class="container-fluid pt-2">
+    <ol class="breadcrumb mb-0 small">
+        <li class="breadcrumb-item"><a href="{% url 'core:dashboard' %}"><i class="bi bi-house-door"></i></a></li>
+        <li class="breadcrumb-item active">Latest Mark Changes</li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+        <h4 class="mb-0"><i class="bi bi-pencil-square me-2"></i>Latest Mark Changes</h4>
+        <p class="text-muted small mb-0">
+            {% if group_by == "staff" and not regressions_only %}
+            {{ staff_total }} staff · {{ total }} change{{ total|pluralize }}
+            · last {{ days }} day{{ days|pluralize }}
+            {% else %}
+            {{ total }} change{{ total|pluralize }} · last {{ days }} day{{ days|pluralize }}
+            {% endif %}
+        </p>
+    </div>
+    <a href="{% url 'core:dashboard' %}" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-arrow-left me-1"></i>Dashboard
+    </a>
+</div>
+
+<form method="get" class="card mb-3 shadow-sm">
+    <div class="card-body py-2">
+        <div class="row g-2 align-items-end">
+            <div class="col-6 col-md-2">
+                <label class="form-label small mb-1" for="mc-days">Period</label>
+                <select class="form-select form-select-sm" name="days" id="mc-days">
+                    <option value="1" {% if days == 1 %}selected{% endif %}>Today</option>
+                    <option value="7" {% if days == 7 %}selected{% endif %}>7 days</option>
+                    <option value="14" {% if days == 14 %}selected{% endif %}>14 days</option>
+                    <option value="21" {% if days == 21 %}selected{% endif %}>21 days</option>
+                    <option value="28" {% if days == 28 %}selected{% endif %}>28 days</option>
+                </select>
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label small mb-1" for="mc-assessor">Staff</label>
+                <select class="form-select form-select-sm" name="assessor" id="mc-assessor">
+                    <option value="">Anyone</option>
+                    {% for a in assessor_opts %}
+                    <option value="{{ a.id }}" {% if assessor_id == a.id %}selected{% endif %}>{{ a.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label small mb-1" for="mc-subject">Subject</label>
+                <select class="form-select form-select-sm" name="subject" id="mc-subject">
+                    <option value="">All subjects</option>
+                    {% for s in subject_opts %}
+                    <option value="{{ s.id }}" {% if subject_id == s.id %}selected{% endif %}>{{ s.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small mb-1" for="mc-group">Group by</label>
+                <select class="form-select form-select-sm" name="group" id="mc-group">
+                    <option value="staff" {% if group_by == "staff" %}selected{% endif %}>Staff</option>
+                    <option value="day" {% if group_by == "day" %}selected{% endif %}>Day</option>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <div class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" name="regressions" value="1"
+                           id="mc-regressions" {% if regressions_only %}checked{% endif %}>
+                    <label class="form-check-label small" for="mc-regressions">Regressions only</label>
+                </div>
+                <button type="submit" class="btn btn-sm btn-primary w-100">Apply</button>
+            </div>
+        </div>
+    </div>
+</form>
+
+{% if grouped %}
+{% if group_by == "staff" %}
+{% for g in grouped %}
+<div class="card mb-3 shadow-sm">
+    <button type="button"
+            class="card-header bg-light py-2 d-flex align-items-center justify-content-between border-0 w-100 text-start"
+            data-bs-toggle="collapse"
+            data-bs-target="#mc-page-staff-{{ g.assessor_id|default:'0' }}"
+            aria-expanded="false">
+        <strong class="small">
+            <i class="bi bi-chevron-down me-1 collapse-chevron"></i>
+            <i class="bi bi-person me-1"></i>{{ g.who }}
+            {% if g.latest %}<span class="text-muted fw-normal"> · {{ g.latest|timesince }} ago</span>{% endif %}
+        </strong>
+        <span>
+            {% if g.regression_count %}
+            <span class="badge text-bg-danger me-1">{{ g.regression_count }} down</span>
+            {% endif %}
+            <span class="badge text-bg-secondary">{{ g.count }}</span>
+        </span>
+    </button>
+    <div class="collapse" id="mc-page-staff-{{ g.assessor_id|default:'0' }}">
+        <div class="list-group list-group-flush">
+            {% for entry in g.entries %}
+            {% include "core/_mark_change_row.html" %}
+            {% endfor %}
+        </div>
+        {% if g.more_count %}
+        <div class="px-3 py-2 small text-muted border-top">
+            Showing {{ g.entries|length }} of {{ g.count }} —
+            <a href="?days={{ days }}&assessor={{ g.assessor_id }}&subject={{ subject_id }}&group=staff{% if regressions_only %}&regressions=1{% endif %}">
+                view this staff member
+            </a>
+            for the full paginated list.
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endfor %}
+{% else %}
+{% for day in grouped %}
+<div class="card mb-3 shadow-sm">
+    <button type="button"
+            class="card-header bg-light py-2 d-flex align-items-center justify-content-between border-0 w-100 text-start"
+            data-bs-toggle="collapse"
+            data-bs-target="#mc-page-day-{{ day.date|date:'Ymd' }}"
+            aria-expanded="{% if forloop.first %}true{% else %}false{% endif %}">
+        <strong class="small">
+            <i class="bi bi-chevron-down me-1"></i>{{ day.label }}
+        </strong>
+        <span class="badge text-bg-secondary">{{ day.count }}</span>
+    </button>
+    <div class="collapse {% if forloop.first %}show{% endif %}" id="mc-page-day-{{ day.date|date:'Ymd' }}">
+        <div class="list-group list-group-flush">
+            {% for entry in day.entries %}
+            {% include "core/_mark_change_row.html" %}
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if page_obj and page_obj.paginator.num_pages > 1 %}
+<nav class="d-flex justify-content-center mt-3" aria-label="Mark changes pages">
+    <ul class="pagination pagination-sm mb-0">
+        {% if page_obj.has_previous %}
+        <li class="page-item">
+            <a class="page-link" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page_obj.previous_page_number }}">Previous</a>
+        </li>
+        {% else %}
+        <li class="page-item disabled"><span class="page-link">Previous</span></li>
+        {% endif %}
+
+        {% for num in page_obj.paginator.page_range %}
+            {% if num == page_obj.number %}
+            <li class="page-item active"><span class="page-link">{{ num }}</span></li>
+            {% elif num >= page_obj.number|add:"-2" and num <= page_obj.number|add:"2" %}
+            <li class="page-item">
+                <a class="page-link" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ num }}">{{ num }}</a>
+            </li>
+            {% endif %}
+        {% endfor %}
+
+        {% if page_obj.has_next %}
+        <li class="page-item">
+            <a class="page-link" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page_obj.next_page_number }}">Next</a>
+        </li>
+        {% else %}
+        <li class="page-item disabled"><span class="page-link">Next</span></li>
+        {% endif %}
+    </ul>
+</nav>
+<p class="small text-muted text-center mt-2 mb-0">
+    Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
+    {% if assessor_id %}(marks){% elif group_by == "staff" %}(staff){% else %}(days){% endif %}
+</p>
+{% endif %}
+
+{% else %}
+<div class="text-center text-muted py-5">
+    <i class="bi bi-pencil-square" style="font-size: 2.5rem;"></i>
+    <p class="mt-2 mb-0">No mark changes match these filters.</p>
+</div>
+{% endif %}
+{% endblock %}

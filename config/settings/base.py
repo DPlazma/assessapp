@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "reports",
     "notifications",
     "evidence",
+    "writer",
 ]
 
 MIDDLEWARE = [
@@ -63,6 +64,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.staff_role",
                 "core.context_processors.active_academic_year",
+                "core.context_processors.school_branding",
             ],
         },
     },
@@ -144,3 +146,7 @@ SOCIALACCOUNT_PROVIDERS = {
 }
 
 SOCIALACCOUNT_ADAPTER = "core.adapters.AssessAppSocialAdapter"
+
+# Per-instance branding seeds (used when SchoolSettings row is first created)
+ASSESSAPP_SCHOOL_NAME = os.environ.get("ASSESSAPP_SCHOOL_NAME", "")
+ASSESSAPP_INSTANCE_SLUG = os.environ.get("ASSESSAPP_INSTANCE_SLUG", "")

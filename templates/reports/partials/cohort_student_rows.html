@@ -21,12 +21,13 @@
     {% with can_edit=subject_access|get:stmt.report_subject_id %}
     <td class="text-center p-0" style="min-width:40px;">
         <button type="button"
-                class="btn w-100 h-100 rounded-0 border-0 cohort-status-cell status-{{ status|default:'NYA' }} {% if not can_edit %}disabled opacity-75{% endif %}"
+                class="btn w-100 h-100 rounded-0 border-0 cohort-status-cell status-{{ status|default:'NYA' }}{% if not can_edit %} cohort-readonly{% endif %}"
                 data-student-id="{{ student.pk }}"
                 data-statement-id="{{ stmt.pk }}"
                 data-status="{{ status|default:'NYA' }}"
                 data-can-edit="{% if can_edit %}1{% else %}0{% endif %}"
-                title="{% if can_edit %}Click to cycle assessment status{% else %}You cannot edit this assessment{% endif %}">
+                {% if not can_edit %}aria-disabled="true"{% endif %}
+                title="{% if can_edit %}Click to cycle assessment status{% else %}View only — you cannot edit this assessment{% endif %}">
             <span class="cohort-status-text">{{ status|default:"NYA" }}</span>
         </button>
     </td>

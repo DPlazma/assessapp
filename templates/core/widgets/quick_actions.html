@@ -5,8 +5,8 @@
         <i class="bi bi-camera-video me-2"></i>Record Evidence
     </a>
 
-    {# Teachers, TAs, HLTAs only: cover a class #}
-    {% if not is_slt and not is_lead %}
+    {# Teachers, TAs, HLTAs, and leads: cover a class #}
+    {% if not is_slt %}
     <a href="{% url 'staff:cover_class' %}" class="btn btn-outline-secondary btn-sm text-start">
         <i class="bi bi-arrow-left-right me-2"></i>Cover a Class
     </a>

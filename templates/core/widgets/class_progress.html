@@ -35,7 +35,10 @@
 {% endfor %}
 
 {% if cls %}
-<div class="text-end mt-2">
+<div class="text-end mt-2 d-flex justify-content-end gap-3">
+    <a href="{% url 'assessments:class_analysis' cls.pk %}" class="small text-decoration-none">
+        Analysis <i class="bi bi-search"></i>
+    </a>
     <a href="{% url 'assessments:class_progress' cls.pk %}" class="small text-decoration-none">
         Full class progress <i class="bi bi-arrow-right"></i>
     </a>

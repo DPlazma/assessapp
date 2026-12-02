@@ -31,13 +31,13 @@
                             {% endif %}
                         </div>
                         <div class="d-flex gap-1">
+                            <a href="{% url 'assessments:framework_guide' af.framework.pk %}"
+                               class="btn btn-sm btn-outline-secondary" title="Read framework guide">
+                                <i class="bi bi-journal-text me-1"></i>Guide
+                            </a>
                             <a href="{% url 'assessments:personalise_framework' af.framework.pk student.pk %}"
                                class="btn btn-sm btn-outline-primary" title="Select which statements apply">
                                 <i class="bi bi-sliders2 me-1"></i>Personalise
-                            </a>
-                            <a href="{% url 'assessments:framework_detail' af.framework.pk %}"
-                               class="btn btn-sm btn-outline-secondary" title="View framework">
-                                <i class="bi bi-eye"></i>
                             </a>
                         </div>
                     </div>

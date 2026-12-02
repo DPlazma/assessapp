@@ -1,0 +1,79 @@
+{% extends "pdf/base_pdf.html" %}
+{% block title %}{{ report.title }}{% endblock %}
+
+{% block content %}
+<div class="header-card avoid-break">
+    <div class="name">{{ student.full_name }}</div>
+    <div class="details">
+        {{ template_obj.organisation_name|default:school_name|default:"AssessApp" }}
+        {% if template_obj.header_text %} · {{ template_obj.header_text }}{% endif %}
+        <br>
+        {{ report.title }}
+        · {{ year.name }}
+        {% if student.class_group %} · {{ student.class_group }}{% endif %}
+        {% if student.pathway %} · {{ student.get_pathway_display }}{% endif %}
+    </div>
+</div>
+
+{% for block in blocks %}
+<div class="avoid-break" style="margin-bottom: 5mm;">
+    {% if block.type == "heading_text" %}
+    <h2>{{ block.title }}</h2>
+    <div>{{ block.content_html }}</div>
+    {% elif block.type == "subheading_text" %}
+    <h3>{{ block.title }}</h3>
+    <div>{{ block.content_html }}</div>
+    {% elif block.type == "table" %}
+    <h3>{{ block.title }}</h3>
+    <table>
+        <thead>
+            <tr>
+                {% for h in block.headers %}<th>{{ h }}</th>{% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in block.rows %}
+            <tr>
+                {% for cell in row %}<td>{{ cell }}</td>{% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% elif block.type == "image" %}
+    <h3>{{ block.title }}</h3>
+    {% for img in block.images %}
+    {% if img.image %}
+    <div style="margin-bottom: 3mm;">
+        <img src="{{ MEDIA_URL }}{{ img.image }}" alt="" style="max-width: 100%; max-height: 80mm;">
+        {% if img.caption %}<div class="meta">{{ img.caption }}</div>{% endif %}
+    </div>
+    {% endif %}
+    {% endfor %}
+    {% elif block.type == "evidence" %}
+    <h3>{{ block.title }}</h3>
+    {% if block.evidence_items %}
+    <div style="display: flex; flex-wrap: wrap; gap: 3mm;">
+        {% for ev in block.evidence_items %}
+        <div style="width: 45%; margin-bottom: 3mm;">
+            {% if ev.is_image and ev.file %}
+            <img src="{{ ev.file.url }}" alt="" style="max-width: 100%; max-height: 55mm;">
+            {% elif ev.thumbnail %}
+            <img src="{{ ev.thumbnail.url }}" alt="" style="max-width: 100%; max-height: 55mm;">
+            {% endif %}
+            <div class="meta">{{ ev.title|default:ev.get_evidence_type_display }}</div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="meta">No evidence selected.</p>
+    {% endif %}
+    {% endif %}
+</div>
+{% empty %}
+<p class="meta">This report has no body content yet.</p>
+{% endfor %}
+
+{% if template_obj.footer_text %}
+<p class="meta" style="margin-top: 8mm;">{{ template_obj.footer_text }}</p>
+{% endif %}
+{% endblock %}

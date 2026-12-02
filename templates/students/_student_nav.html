@@ -3,6 +3,8 @@ Shared student profile header + tabs.
 Use: include "students/_student_nav.html" with active_tab="progress"
 Values: progress | evidence | ehcp
 {% endcomment %}
+{% load student_tags %}
+{% get_assessable_subjects student as assessable_subjects %}
 <div class="card border-0 shadow-sm mb-3">
     <div class="card-body py-3">
         <div class="d-flex align-items-center flex-wrap gap-3">
@@ -14,7 +16,7 @@ Values: progress | evidence | ehcp
                 <h4 class="mb-0">{{ student.full_name }}</h4>
                 <div class="text-muted small">
                     {% if student.class_group %}
-                        <i class="bi bi-people me-1"></i>{{ student.class_group.name }}
+                        <i class="bi bi-people me-1"></i><a href="{% url 'assessments:class_progress' student.class_group.pk %}" class="text-decoration-none">{{ student.class_group.name }}</a>
                         {% if student.class_group.pathway_label %}<span class="mx-1">·</span>{{ student.class_group.pathway_label }}{% endif %}
                     {% else %}
                         <span class="text-warning"><i class="bi bi-exclamation-triangle me-1"></i>Unassigned</span>
@@ -23,9 +25,45 @@ Values: progress | evidence | ehcp
                     {% if student.upn %}<span class="mx-1">·</span>UPN {{ student.upn }}{% endif %}
                 </div>
             </div>
-            <div class="d-flex gap-1 align-items-center flex-wrap">
+            <div class="d-flex gap-2 align-items-center flex-wrap">
+                {% if assessable_subjects %}
+                <div class="dropdown">
+                    <button type="button"
+                            class="btn btn-primary btn-sm dropdown-toggle"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            id="record-assessment-dd">
+                        <i class="bi bi-pencil-square me-1"></i>Record assessment
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="record-assessment-dd">
+                        {% for subj in assessable_subjects %}
+                        <li>
+                            <a class="dropdown-item"
+                               href="{% url 'assessments:assess_student' student.pk subj.pk %}">
+                                {{ subj.name }}
+                            </a>
+                        </li>
+                        {% endfor %}
+                        {% if student.class_group_id %}
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item"
+                               href="{% url 'reports:cohort_report' %}?class_group={{ student.class_group_id }}">
+                                <i class="bi bi-grid-3x3-gap me-1"></i>Cohort report
+                                <span class="text-muted small">({{ student.class_group.name }})</span>
+                            </a>
+                        </li>
+                        {% endif %}
+                    </ul>
+                </div>
+                {% elif student.class_group_id %}
+                <a href="{% url 'reports:cohort_report' %}?class_group={{ student.class_group_id }}"
+                   class="btn btn-outline-primary btn-sm">
+                    <i class="bi bi-grid-3x3-gap me-1"></i>Cohort report
+                </a>
+                {% endif %}
                 <a href="{% url 'evidence:quick_evidence_upload' %}" class="btn btn-warning btn-sm">
-                    <i class="bi bi-camera-video me-1"></i>Record
+                    <i class="bi bi-camera-video me-1"></i>Evidence
                 </a>
             </div>
         </div>

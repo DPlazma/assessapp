@@ -1,0 +1,14 @@
+{% if can_manage_templates or writer_nav %}
+<ul class="nav nav-pills mb-3 gap-1">
+    <li class="nav-item">
+        <a class="nav-link {% if writer_nav == 'drafts' %}active{% endif %}"
+           href="{% url 'writer:draft_list' %}">Reports</a>
+    </li>
+    {% if can_manage_templates or is_slt or is_pathway_lead %}
+    <li class="nav-item">
+        <a class="nav-link {% if writer_nav == 'templates' %}active{% endif %}"
+           href="{% url 'writer:template_list' %}">Templates</a>
+    </li>
+    {% endif %}
+</ul>
+{% endif %}

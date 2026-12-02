@@ -1,0 +1,36 @@
+{# Staff-first glance: who recorded recently (details on See all) #}
+{% with groups=widget.extra_context.mark_change_groups has_more=widget.extra_context.mark_changes_has_more staff_total=widget.extra_context.mark_changes_staff_total %}
+{% if groups %}
+<div class="small text-muted mb-2">
+    Last 7 days
+    {% if staff_total %}· {{ staff_total }} staff{% endif %}
+</div>
+<div class="list-group list-group-flush mark-changes-by-staff">
+    {% for g in groups %}
+    <a class="list-group-item list-group-item-action px-0 py-1 border-0 d-flex align-items-center justify-content-between gap-2"
+       href="{% url 'core:mark_changes' %}?assessor={{ g.assessor_id }}">
+        <span class="text-truncate me-2">
+            <i class="bi bi-person me-1 text-muted"></i>{{ g.who }}
+        </span>
+        <span class="d-flex align-items-center gap-1 flex-shrink-0">
+            {% if g.latest %}
+            <span class="text-muted" style="font-size:0.65rem;">{{ g.latest|timesince }} ago</span>
+            {% endif %}
+            <span class="badge text-bg-secondary">{{ g.count }}</span>
+        </span>
+    </a>
+    {% endfor %}
+</div>
+<div class="pt-2 mt-1 border-top text-center">
+    <a href="{% url 'core:mark_changes' %}" class="small text-decoration-none">
+        See all{% if has_more %}…{% endif %}
+        <i class="bi bi-arrow-right ms-1"></i>
+    </a>
+</div>
+{% else %}
+<div class="text-center text-muted py-3">
+    <i class="bi bi-pencil-square" style="font-size: 2rem;"></i>
+    <p class="small mb-0 mt-2">No mark changes in the last 7 days.</p>
+</div>
+{% endif %}
+{% endwith %}

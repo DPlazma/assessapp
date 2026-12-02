@@ -60,12 +60,18 @@
             </thead>
             <tbody>
                 {% for row in ad.student_rows %}
-                <tr>
+                <tr{% if row.has_marks == False %} class="table-secondary text-muted" style="opacity:0.65;"{% endif %}>
                     <td>
                         <a href="{% url 'assessments:assess_student' row.student.pk ad.area.subject.pk %}"
-                           class="text-decoration-none">
+                           class="text-decoration-none{% if row.has_marks == False %} text-muted{% endif %}">
                             {{ row.student.full_name }}
                         </a>
+                        {% if row.prior_class %}
+                        <div class="small text-muted">was {{ row.prior_class }}</div>
+                        {% endif %}
+                        {% if row.has_marks == False %}
+                        <div class="small fst-italic">No marks in this period</div>
+                        {% endif %}
                         {% if row.level_rows %}
                         <div class="d-flex flex-wrap gap-1 mt-1">
                             {% for level_row in row.level_rows %}

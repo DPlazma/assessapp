@@ -137,7 +137,12 @@
         font-weight: 700;
         transition: filter 0.15s ease, transform 0.1s ease;
     }
-    .cohort-status-cell:not(.disabled):hover {
+    /* Do not use Bootstrap .disabled — it overrides RAG background colours. */
+    .cohort-status-cell.cohort-readonly {
+        cursor: default;
+        pointer-events: none;
+    }
+    .cohort-status-cell:not(.cohort-readonly):hover {
         filter: brightness(1.06);
     }
     .cohort-status-cell.is-saving {

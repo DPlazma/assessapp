@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+{% block breadcrumb %}<nav aria-label="breadcrumb" class="container-fluid pt-2"><ol class="breadcrumb mb-0 small"><li class="breadcrumb-item"><a href="{% url 'core:dashboard' %}"><i class="bi bi-house-door"></i></a></li><li class="breadcrumb-item"><a href="{% url 'core:setup_hub' %}">Setup</a></li><li class="breadcrumb-item active">School settings</li></ol></nav>{% endblock %}
+{% block title %}School settings — AssessApp{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+        <h4 class="mb-0"><i class="bi bi-building me-2"></i>School settings</h4>
+        <p class="text-muted small mb-0">Branding, how you organise classes, and which tools this school uses.</p>
+    </div>
+    <a href="{% url 'core:setup_hub' %}" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-arrow-left me-1"></i>Setup
+    </a>
+</div>
+
+<form method="post" enctype="multipart/form-data" class="card shadow-sm mb-4" id="school-settings-form">
+    {% csrf_token %}
+    <div class="card-body">
+        <h6 class="mb-3">Branding</h6>
+        <div class="row g-3 mb-4">
+            <div class="col-md-6">
+                <label class="form-label" for="organisation_name">School name</label>
+                <input type="text" class="form-control" name="organisation_name" id="organisation_name"
+                       value="{{ school.organisation_name }}" maxlength="200" required>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="logo">Logo</label>
+                <input type="file" class="form-control" name="logo" id="logo" accept="image/*">
+                {% if school.logo %}
+                <div class="form-check mt-2">
+                    <input class="form-check-input" type="checkbox" name="clear_logo" id="clear_logo">
+                    <label class="form-check-label small" for="clear_logo">Remove current logo</label>
+                </div>
+                <img src="{{ school.logo.url }}" alt="" class="mt-2" style="max-height:48px;">
+                {% endif %}
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="instance_slug">Instance slug <span class="text-muted">(optional)</span></label>
+                <input type="text" class="form-control" name="instance_slug" id="instance_slug"
+                       value="{{ school.instance_slug }}" maxlength="40"
+                       placeholder="e.g. west-gate">
+            </div>
+        </div>
+
+        <hr>
+        <h6 class="mb-1">Class organisation</h6>
+        <p class="text-muted small mb-3">
+            Choose what you call these groups (Pathway, House, Route, …) and add as many as you need.
+            Codes are stored on classes/pupils — avoid renaming a code once it is in use; change the display name instead.
+        </p>
+        <div class="row g-3 mb-3">
+            <div class="col-md-4">
+                <label class="form-label" for="grouping_label">Singular name</label>
+                <input type="text" class="form-control" name="grouping_label" id="grouping_label"
+                       value="{{ school.grouping_label }}" maxlength="40" placeholder="Pathway">
+            </div>
+            <div class="col-md-4">
+                <label class="form-label" for="grouping_label_plural">Plural name</label>
+                <input type="text" class="form-control" name="grouping_label_plural" id="grouping_label_plural"
+                       value="{{ school.grouping_label_plural }}" maxlength="40" placeholder="Pathways">
+            </div>
+        </div>
+
+        <div class="table-responsive mb-2">
+            <table class="table table-sm align-middle" id="groupings-table">
+                <thead>
+                    <tr>
+                        <th style="width:5em;">Order</th>
+                        <th style="width:8em;">Code</th>
+                        <th>Display name</th>
+                        <th class="text-center">Enabled</th>
+                        <th class="text-center">Uses phases</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody id="groupings-body">
+                    {% for g in groupings %}
+                    <tr class="grouping-row">
+                        <td>
+                            <input type="number" class="form-control form-control-sm" name="group_order"
+                                   value="{{ g.order }}" min="0" style="width:4.5em;">
+                        </td>
+                        <td>
+                            <input type="text" class="form-control form-control-sm font-monospace" name="group_code"
+                                   value="{{ g.code }}" maxlength="32" pattern="[A-Za-z0-9_-]+" required>
+                        </td>
+                        <td>
+                            <input type="text" class="form-control form-control-sm" name="group_label"
+                                   value="{{ g.label }}" maxlength="40" required>
+                        </td>
+                        <td class="text-center">
+                            <input class="form-check-input group-enabled" type="checkbox"
+                                   name="group_enabled" value="{{ forloop.counter0 }}"
+                                   {% if g.enabled %}checked{% endif %}>
+                        </td>
+                        <td class="text-center">
+                            <input class="form-check-input group-uses-phases" type="checkbox"
+                                   name="group_uses_phases" value="{{ forloop.counter0 }}"
+                                   {% if g.uses_phases %}checked{% endif %}>
+                        </td>
+                        <td class="text-end">
+                            <button type="button" class="btn btn-sm btn-outline-danger remove-group" title="Remove">&times;</button>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr class="grouping-row">
+                        <td><input type="number" class="form-control form-control-sm" name="group_order" value="0" min="0" style="width:4.5em;"></td>
+                        <td><input type="text" class="form-control form-control-sm font-monospace" name="group_code" value="PREP" maxlength="32" required></td>
+                        <td><input type="text" class="form-control form-control-sm" name="group_label" value="Preparations" maxlength="40" required></td>
+                        <td class="text-center"><input class="form-check-input group-enabled" type="checkbox" name="group_enabled" value="0" checked></td>
+                        <td class="text-center"><input class="form-check-input group-uses-phases" type="checkbox" name="group_uses_phases" value="0" checked></td>
+                        <td class="text-end"><button type="button" class="btn btn-sm btn-outline-danger remove-group">&times;</button></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="add-group">
+            <i class="bi bi-plus-lg me-1"></i>Add group
+        </button>
+        <p class="text-muted small mb-3">
+            Tick <strong>Uses phases</strong> on any groups that need a Phase 1 / Phase 2 (or renamed) band.
+            You can enable this on one group, several, or none.
+        </p>
+
+        <div class="row g-3 mb-4">
+            <div class="col-md-4">
+                <label class="form-label" for="phase_1_label">Phase 1 label</label>
+                <input class="form-control" name="phase_1_label" id="phase_1_label" value="{{ school.phase_1_label }}" maxlength="40">
+            </div>
+            <div class="col-md-4">
+                <label class="form-label" for="phase_2_label">Phase 2 label</label>
+                <input class="form-control" name="phase_2_label" id="phase_2_label" value="{{ school.phase_2_label }}" maxlength="40">
+            </div>
+        </div>
+
+        <hr>
+        <h6 class="mb-3">Supported stack</h6>
+        <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" name="uses_microsoft_sso" id="uses_microsoft_sso" {% if school.uses_microsoft_sso %}checked{% endif %}>
+            <label class="form-check-label" for="uses_microsoft_sso">Microsoft Entra SSO</label>
+        </div>
+        <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" name="uses_arbor" id="uses_arbor" {% if school.uses_arbor %}checked{% endif %}>
+            <label class="form-check-label" for="uses_arbor">Arbor MIS (import / sync)</label>
+        </div>
+        <div class="form-check mb-4">
+            <input class="form-check-input" type="checkbox" name="uses_mapp" id="uses_mapp" {% if school.uses_mapp %}checked{% endif %}>
+            <label class="form-check-label" for="uses_mapp">MAPP learning priorities (EHCP progress tool — not a statement mark scheme)</label>
+        </div>
+
+        <div class="d-flex flex-wrap gap-2">
+            <button type="submit" class="btn btn-primary">Save settings</button>
+            {% if school.onboarding_dismissed %}
+            <button type="submit" name="action" value="reopen_onboarding" class="btn btn-outline-secondary">
+                Show setup checklist again
+            </button>
+            {% endif %}
+        </div>
+    </div>
+</form>
+
+<template id="grouping-row-template">
+    <tr class="grouping-row">
+        <td><input type="number" class="form-control form-control-sm" name="group_order" value="0" min="0" style="width:4.5em;"></td>
+        <td><input type="text" class="form-control form-control-sm font-monospace" name="group_code" value="" maxlength="32" placeholder="CODE"></td>
+        <td><input type="text" class="form-control form-control-sm" name="group_label" value="" maxlength="40" placeholder="Display name" required></td>
+        <td class="text-center"><input class="form-check-input group-enabled" type="checkbox" name="group_enabled" value="0" checked></td>
+        <td class="text-center"><input class="form-check-input group-uses-phases" type="checkbox" name="group_uses_phases" value="0"></td>
+        <td class="text-end"><button type="button" class="btn btn-sm btn-outline-danger remove-group">&times;</button></td>
+    </tr>
+</template>
+
+<script>
+(function() {
+    const body = document.getElementById('groupings-body');
+    const tpl = document.getElementById('grouping-row-template');
+    function reindex() {
+        body.querySelectorAll('.grouping-row').forEach(function(row, i) {
+            row.querySelectorAll('.group-enabled, .group-uses-phases').forEach(function(cb) {
+                cb.value = String(i);
+            });
+        });
+    }
+    document.getElementById('add-group')?.addEventListener('click', function() {
+        const node = tpl.content.cloneNode(true);
+        body.appendChild(node);
+        reindex();
+        const rows = body.querySelectorAll('.grouping-row');
+        const last = rows[rows.length - 1];
+        const order = last.querySelector('input[name="group_order"]');
+        if (order) order.value = String(rows.length - 1);
+    });
+    body.addEventListener('click', function(e) {
+        if (e.target.closest('.remove-group')) {
+            const rows = body.querySelectorAll('.grouping-row');
+            if (rows.length <= 1) return;
+            e.target.closest('.grouping-row').remove();
+            reindex();
+        }
+    });
+    document.getElementById('school-settings-form')?.addEventListener('submit', reindex);
+})();
+</script>
+{% endblock %}

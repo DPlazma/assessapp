@@ -39,18 +39,19 @@
     </div>
 </div>
 
-{% if overall_total > 0 %}
+{% if subject_summaries %}
 {# ── Per-subject mini doughnuts (clickable to focus) — shown first ── #}
 <div class="card mb-3 shadow-sm">
     <div class="card-header bg-light py-1 d-flex align-items-center justify-content-between">
         <h6 class="mb-0 small"><i class="bi bi-grid-3x3-gap me-1"></i>Per-subject breakdown</h6>
-        <small class="text-muted">Click a subject to drill in</small>
+        <small class="text-muted">{% if overall_total > 0 %}Click a subject to drill in{% else %}No marks yet — use Record assessment above to start{% endif %}</small>
     </div>
     <div class="card-body p-2">
         <div class="row g-2">
             {% for s in subject_summaries %}
             <div class="col-4 col-sm-3 col-md-2">
                 <div class="card h-100 border {% if focus_subject and focus_subject.pk == s.subject.pk %}border-primary{% endif %}">
+                    {% if s.total > 0 %}
                     <a href="{{ request.path }}?subject={{ s.subject.pk }}"
                        {% if student %}hx-get="{{ request.path }}?subject={{ s.subject.pk }}&partial=1" hx-target="#progress-charts" hx-swap="innerHTML" hx-push-url="{{ request.path }}?subject={{ s.subject.pk }}"{% endif %}
                        class="text-decoration-none text-dark d-block">
@@ -64,6 +65,12 @@
                             <div class="text-muted" style="font-size:0.7rem;">{{ s.total }} stmt{{ s.total|pluralize }}</div>
                         </div>
                     </a>
+                    {% else %}
+                    <div class="card-body p-2 text-center">
+                        <div class="small text-truncate fw-bold" title="{{ s.subject.name }}" style="font-size:0.75rem;">{{ s.subject.name }}</div>
+                        <div class="text-muted py-2" style="font-size:0.7rem;">No marks yet</div>
+                    </div>
+                    {% endif %}
                     {% if student and subject_permissions|get:s.subject.pk %}
                     <a href="{% url 'assessments:assess_student' student.pk s.subject.pk %}"
                        class="btn btn-outline-primary btn-sm rounded-0 border-0 border-top py-1"
@@ -79,21 +86,29 @@
     </div>
 </div>
 
-{# ── Overall doughnut + per-subject bar ── #}
+{# ── Overall doughnut + per-subject bar (only when there are marks) ── #}
+{% if overall_total > 0 %}
 <div class="row g-2 mb-3">
     <div class="col-12 col-md-4">
-        <div class="card shadow-sm h-100">
-            <div class="card-header bg-light py-1">
-                <h6 class="mb-0 small"><i class="bi bi-pie-chart me-1"></i>
-                    {% if focus_area %}{{ focus_area.name }}{% elif focus_subject %}{{ focus_subject.name }}{% else %}Overall{% endif %}
+        <div class="card shadow-sm h-100" id="gap-drill-card">
+            <div class="card-header bg-light py-1 d-flex align-items-center flex-wrap gap-1">
+                <h6 class="mb-0 small me-auto"><i class="bi bi-pie-chart me-1"></i>
+                    <span id="gap-drill-title">
+                        {% if focus_area %}{{ focus_area.name }}{% elif focus_subject %}{{ focus_subject.name }}{% else %}Overall{% endif %}
+                    </span>
                 </h6>
+                <nav id="gap-drill-crumb" class="small" style="display:none;"></nav>
             </div>
             <div class="card-body p-2">
-                <div class="chart-box" style="position:relative; height:180px;">
+                <div class="chart-box" id="gap-drill-chart-wrap" style="position:relative; height:180px;">
                     <canvas id="chartsOverallDoughnut"></canvas>
                 </div>
-                <div class="text-center small text-muted mt-1">
+                <div id="gap-drill-students" class="mt-2" style="display:none; max-height:280px; overflow:auto;"></div>
+                <div class="text-center small text-muted mt-1" id="gap-drill-caption">
                     {{ overall_total }} statement{{ overall_total|pluralize }}
+                    {% if gap_drill.enabled %}
+                    <span class="d-block" style="font-size:0.7rem;">Click a slice to dig in</span>
+                    {% endif %}
                 </div>
             </div>
         </div>
@@ -111,6 +126,7 @@
         </div>
     </div>
 </div>
+{% endif %}
 
 {% comment %}
 Focused-subject view: one navigation strip + one chart card.
@@ -201,7 +217,8 @@ topics (or clear the area focus) without the chart shape changing.
 {% else %}
 <div class="text-center text-muted py-5">
     <i class="bi bi-pie-chart" style="font-size: 2rem;"></i>
-    <p class="mt-2">No assessment data yet.</p>
+    <p class="mt-2 mb-1">No subjects assigned for this student yet.</p>
+    <p class="small mb-0">Frameworks need to be assigned to their class before assessments can be recorded.</p>
 </div>
 {% endif %}
 
@@ -215,6 +232,7 @@ topics (or clear the area focus) without the chart shape changing.
 {{ overall_emerging|json_script:"overall-emerging" }}
 {{ overall_developing|json_script:"overall-developing" }}
 {{ overall_secure|json_script:"overall-secure" }}
+{% if gap_drill.enabled %}{{ gap_drill|json_script:"gap-drill-data" }}{% endif %}
 
 <script>
 (function() {
@@ -275,37 +293,238 @@ topics (or clear the area focus) without the chart shape changing.
             readJson('overall-nya'), readJson('overall-emerging'),
             readJson('overall-developing'), readJson('overall-secure')
         );
-        new Chart(overallCanvas, {
-            type: 'doughnut',
-            data: {
-                labels: overall.labels,
-                datasets: [{
-                    data: overall.data,
-                    backgroundColor: overall.backgroundColor,
-                }]
-            },
-            options: {
-                responsive: true, maintainAspectRatio: false,
-                plugins: { legend: { position: 'bottom' } },
-                cutout: '55%',
+        const overallData = overall.data.length
+            ? overall
+            : { labels: ['No data'], data: [1], backgroundColor: ['#e9ecef'] };
+        const gapDrill = readJson('gap-drill-data');
+        const rootTitle = document.getElementById('gap-drill-title')
+            ? document.getElementById('gap-drill-title').textContent.trim()
+            : 'Overall';
+        const rootCaption = document.getElementById('gap-drill-caption')
+            ? document.getElementById('gap-drill-caption').innerHTML
+            : '';
+        let overallChart = null;
+        let drillState = { level: 'root', status: null, group: null };
+
+        const crumbEl = document.getElementById('gap-drill-crumb');
+        const studentsEl = document.getElementById('gap-drill-students');
+        const captionEl = document.getElementById('gap-drill-caption');
+        const titleEl = document.getElementById('gap-drill-title');
+        const chartWrap = document.getElementById('gap-drill-chart-wrap');
+
+        function esc(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+        function renderStudents(rows, heading) {
+            if (!studentsEl) return;
+            if (!rows || !rows.length) {
+                studentsEl.style.display = 'none';
+                studentsEl.innerHTML = '';
+                return;
             }
-        });
+            studentsEl.style.display = 'block';
+            studentsEl.innerHTML =
+                '<div class="small fw-semibold mb-1">' + esc(heading) + '</div>' +
+                '<div class="list-group list-group-flush">' +
+                rows.map(function (r, i) {
+                    const stmts = r.statements || [];
+                    const stmtHtml = stmts.map(function (s) {
+                        return '<li class="mb-1">' +
+                            (s.topic ? '<span class="text-muted">' + esc(s.topic) + ' — </span>' : '') +
+                            esc(s.text) + '</li>';
+                    }).join('');
+                    return '<div class="list-group-item px-0 py-1">' +
+                        '<div class="d-flex align-items-center gap-1">' +
+                        '<button type="button" class="btn btn-link btn-sm p-0 text-decoration-none gap-expand flex-shrink-0"' +
+                        ' data-idx="' + i + '" aria-expanded="false" title="Show statements">' +
+                        '<i class="bi bi-chevron-right"></i></button>' +
+                        '<a class="small flex-grow-1 text-truncate text-decoration-none pe-2" href="' + esc(r.url) + '">' +
+                        esc(r.name) + '</a>' +
+                        '<span class="badge text-bg-secondary flex-shrink-0">' + r.count + '</span>' +
+                        '</div>' +
+                        '<ul class="small mb-0 mt-1 ps-4 stmt-expand" data-idx="' + i + '" style="display:none;">' +
+                        (stmtHtml || '<li class="text-muted">No statements</li>') +
+                        '</ul></div>';
+                }).join('') +
+                '</div>';
+            studentsEl.querySelectorAll('.gap-expand').forEach(function (btn) {
+                btn.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    const idx = btn.getAttribute('data-idx');
+                    const panel = studentsEl.querySelector('.stmt-expand[data-idx="' + idx + '"]');
+                    if (!panel) return;
+                    const open = panel.style.display !== 'none';
+                    panel.style.display = open ? 'none' : 'block';
+                    btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+                    const icon = btn.querySelector('i');
+                    if (icon) icon.className = open ? 'bi bi-chevron-right' : 'bi bi-chevron-down';
+                });
+            });
+        }
+
+        function setCrumb(parts) {
+            if (!crumbEl) return;
+            if (!parts || !parts.length) {
+                crumbEl.style.display = 'none';
+                crumbEl.innerHTML = '';
+                return;
+            }
+            crumbEl.style.display = 'block';
+            crumbEl.innerHTML = parts.map(function (p, i) {
+                if (p.go) {
+                    return '<a href="#" class="text-decoration-none" data-gap-go="' + p.go + '">' + p.label + '</a>';
+                }
+                return '<span class="text-muted">' + p.label + '</span>';
+            }).join(' <span class="text-muted">/</span> ');
+            crumbEl.querySelectorAll('[data-gap-go]').forEach(function (a) {
+                a.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    const go = a.getAttribute('data-gap-go');
+                    if (go === 'root') showRoot();
+                    else if (go === 'status') showStatus(drillState.status);
+                });
+            });
+        }
+
+        function paintDoughnut(labels, data, colors, onClick) {
+            killChart(overallCanvas);
+            if (chartWrap) chartWrap.style.display = 'block';
+            overallChart = new Chart(overallCanvas, {
+                type: 'doughnut',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        data: data,
+                        backgroundColor: colors,
+                        borderWidth: 1,
+                    }]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: {
+                        legend: { position: 'bottom', display: true },
+                        tooltip: { enabled: true },
+                    },
+                    cutout: '55%',
+                    onClick: onClick || null,
+                }
+            });
+        }
+
+        function showRoot() {
+            drillState = { level: 'root', status: null, group: null };
+            if (titleEl) titleEl.textContent = rootTitle;
+            if (captionEl) captionEl.innerHTML = rootCaption;
+            setCrumb([]);
+            renderStudents(null);
+            paintDoughnut(
+                overallData.labels,
+                overallData.data,
+                overallData.backgroundColor,
+                gapDrill && overall.data.length ? function (evt, elements) {
+                    if (!elements.length) return;
+                    const label = overallChart.data.labels[elements[0].index];
+                    showStatus(label);
+                } : null
+            );
+            if (overallCanvas && gapDrill && overall.data.length) {
+                overallCanvas.style.cursor = 'pointer';
+            }
+        }
+
+        function showStatus(statusLabel) {
+            if (!gapDrill || !gapDrill.statuses[statusLabel]) return;
+            const st = gapDrill.statuses[statusLabel];
+            drillState = { level: 'status', status: statusLabel, group: null };
+            if (titleEl) titleEl.textContent = statusLabel;
+            setCrumb([
+                { label: rootTitle, go: 'root' },
+                { label: statusLabel },
+            ]);
+            if (gapDrill.mode === 'students_direct') {
+                if (chartWrap) chartWrap.style.display = 'none';
+                killChart(overallCanvas);
+                if (captionEl) {
+                    captionEl.innerHTML = st.students.length + ' student' +
+                        (st.students.length === 1 ? '' : 's') +
+                        ' · expand for statements, or open progress';
+                }
+                renderStudents(st.students, 'Students');
+                return;
+            }
+            const groups = st.groups || [];
+            if (!groups.length) return;
+            if (captionEl) {
+                captionEl.innerHTML = 'By ' + (gapDrill.group_label || 'subject').toLowerCase() +
+                    ' · click a slice for students';
+            }
+            paintDoughnut(
+                groups.map(function (g) { return g.name; }),
+                groups.map(function (g) { return g.count; }),
+                groups.map(function () { return st.color; }),
+                function (evt, elements) {
+                    if (!elements.length) return;
+                    showGroup(statusLabel, groups[elements[0].index]);
+                }
+            );
+            overallCanvas.style.cursor = 'pointer';
+            renderStudents(null);
+        }
+
+        function showGroup(statusLabel, group) {
+            if (!group) return;
+            drillState = { level: 'group', status: statusLabel, group: group };
+            if (titleEl) titleEl.textContent = group.name;
+            setCrumb([
+                { label: rootTitle, go: 'root' },
+                { label: statusLabel, go: 'status' },
+                { label: group.name },
+            ]);
+            if (chartWrap) chartWrap.style.display = 'none';
+            killChart(overallCanvas);
+            if (captionEl) {
+                captionEl.innerHTML = group.students.length + ' student' +
+                    (group.students.length === 1 ? '' : 's') +
+                    ' · expand for statements, or open progress';
+            }
+            renderStudents(group.students, statusLabel + ' in ' + group.name);
+        }
+
+        showRoot();
     }
 
     const subjBarCanvas = document.getElementById('chartsSubjectBar');
     const subjData = readJson('subject-breakdown-data');
     if (subjBarCanvas && subjData) {
         killChart(subjBarCanvas);
+        const withMarks = subjData.filter(s => (s.total || 0) > 0);
+        const barSource = withMarks.length ? withMarks : subjData;
+        let datasets = ragBarDatasets(barSource);
+        if (!datasets.length) {
+            datasets = [{
+                label: 'No data',
+                data: barSource.map(() => 1),
+                backgroundColor: '#e9ecef',
+            }];
+        }
         new Chart(subjBarCanvas, {
             type: 'bar',
             data: {
-                labels: subjData.map(s => s.name),
-                datasets: ragBarDatasets(subjData),
+                labels: barSource.map(s => s.name),
+                datasets,
             },
             options: {
                 indexAxis: 'y', responsive: true, maintainAspectRatio: false,
-                scales: { x: { stacked: true }, y: { stacked: true } },
-                plugins: { legend: { position: 'bottom' } },
+                scales: {
+                    x: { stacked: true, display: withMarks.length > 0 },
+                    y: { stacked: true },
+                },
+                plugins: {
+                    legend: { position: 'bottom', display: withMarks.length > 0 },
+                    tooltip: { enabled: withMarks.length > 0 },
+                },
             }
         });
     }
@@ -314,20 +533,25 @@ topics (or clear the area focus) without the chart shape changing.
         killChart(canvas);
         const ds = canvas.dataset;
         const mini = ragSlices(+ds.nya, +ds.eme, +ds.dev, +ds.sec);
-        if (!mini.data.length) return;
+        const chartData = mini.data.length
+            ? mini
+            : { labels: ['No data'], data: [1], backgroundColor: ['#e9ecef'] };
         new Chart(canvas, {
             type: 'doughnut',
             data: {
-                labels: mini.labels,
+                labels: chartData.labels,
                 datasets: [{
-                    data: mini.data,
-                    backgroundColor: mini.backgroundColor,
-                    borderWidth: 1,
+                    data: chartData.data,
+                    backgroundColor: chartData.backgroundColor,
+                    borderWidth: mini.data.length ? 1 : 0,
                 }]
             },
             options: {
                 responsive: true, maintainAspectRatio: false,
-                plugins: { legend: { display: false }, tooltip: { enabled: true } },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { enabled: !!mini.data.length },
+                },
                 cutout: '60%',
             }
         });

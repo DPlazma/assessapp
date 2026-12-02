@@ -47,10 +47,11 @@
         <span class="text-muted small ms-2">{{ period_label }}</span>
         <i class="bi bi-chevron-down collapse-icon ms-auto"></i>
     </div>
-    <div class="collapse" id="filterPanel">
+    <div class="collapse {% if selected_subjects or selected_pathways or selected_classes or selected_area or selected_phases or selected_year_groups %}show{% endif %}" id="filterPanel">
         <div class="card-body">
             <form method="get" id="filterForm">
                 <input type="hidden" name="view" id="viewInput" value="{{ view_mode }}">
+                {% if gap_mode %}<input type="hidden" name="gap_mode" value="{{ gap_mode }}">{% endif %}
                 <div class="row g-3">
                     {# Time #}
                     <div class="col-md-6 col-lg-3">
@@ -87,12 +88,12 @@
                     {# Subject + Area #}
                     <div class="col-md-6 col-lg-3">
                         <label class="form-label fw-bold small">Subject</label>
-                        <select name="subject" class="form-select form-select-sm">
-                            <option value="">All Subjects</option>
+                        <select name="subject" class="form-select form-select-sm" multiple size="4">
                             {% for subj in subjects %}
-                            <option value="{{ subj.pk }}" {% if selected_subject == subj.pk|stringformat:"d" %}selected{% endif %}>{{ subj.name }}</option>
+                            <option value="{{ subj.pk }}" {% if subj.pk|stringformat:"d" in selected_subjects %}selected{% endif %}>{{ subj.name }}</option>
                             {% endfor %}
                         </select>
+                        <div class="form-text small">Hold Ctrl to select multiple</div>
                     </div>
                     <div class="col-md-6 col-lg-3">
                         <label class="form-label fw-bold small">Area</label>
@@ -243,12 +244,233 @@
 <div class="card mb-4">
     <div class="card-header bg-light">
         <strong><i class="bi bi-graph-up me-1"></i>Class Progress Over Time</strong>
-        <span class="text-muted small ms-2">{{ period_label }} · One line per class</span>
+        <span class="text-muted small ms-2">{{ period_label }} · Toggle classes below</span>
     </div>
     <div class="card-body">
         <div style="position: relative; height: 380px;">
             <canvas id="schoolProgressChart"></canvas>
         </div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-3 pt-2 border-top">
+            <span class="small text-muted me-1">Classes:</span>
+            <button type="button" class="btn btn-outline-secondary btn-sm py-0" id="schoolChartShowAll">Show all</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm py-0" id="schoolChartHideAll">Hide all</button>
+            <div id="schoolChartClassFilters" class="d-flex flex-wrap gap-1"></div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+{# ── GAP ANALYSIS ─────────────────────────────────────────────── #}
+{% if school_gap.enabled %}
+<div class="card mb-4" id="school-gap-analysis">
+    <div class="card-header bg-light d-flex flex-wrap align-items-center gap-2">
+        <strong class="me-auto"><i class="bi bi-search me-1"></i>Gap Analysis</strong>
+        <ul class="nav nav-pills gap-1 mb-0">
+            <li class="nav-item">
+                <a class="nav-link py-1 px-2 small {% if gap_mode == 'statements' %}active{% endif %}"
+                   href="?{% for key, values in request.GET.lists %}{% if key != 'gap_mode' %}{% for v in values %}{{ key }}={{ v|urlencode }}&{% endfor %}{% endif %}{% endfor %}gap_mode=statements#school-gap-analysis">
+                    By statement
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link py-1 px-2 small {% if gap_mode == 'status' %}active{% endif %}"
+                   href="?{% for key, values in request.GET.lists %}{% if key != 'gap_mode' %}{% for v in values %}{{ key }}={{ v|urlencode }}&{% endfor %}{% endif %}{% endfor %}gap_mode=status#school-gap-analysis">
+                    By status
+                </a>
+            </li>
+        </ul>
+    </div>
+    <div class="card-body">
+        {% if gap_mode == 'statements' %}
+        <div class="d-flex flex-wrap align-items-end gap-2 mb-3">
+            <div>
+                <label class="form-label small mb-1">Stuck status</label>
+                <form method="get" class="d-flex gap-2 align-items-center">
+                    {% for k, v in request.GET.items %}
+                    {% if k != 'gap_status' and k != 'gap_mode' %}
+                    <input type="hidden" name="{{ k }}" value="{{ v }}">
+                    {% endif %}
+                    {% endfor %}
+                    <input type="hidden" name="gap_mode" value="statements">
+                    <select name="gap_status" class="form-select form-select-sm" onchange="this.form.submit()">
+                        {% for code, label in status_choices %}
+                        <option value="{{ code }}" {% if gap_status == code %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </form>
+            </div>
+            <div class="row g-2 flex-grow-1 ms-md-2">
+                <div class="col-4">
+                    <div class="border rounded-2 px-3 py-2 h-100">
+                        <div class="text-muted" style="font-size:0.7rem; text-transform:uppercase;">Statements stuck</div>
+                        <div class="fs-5 fw-semibold lh-1 mt-1">{{ school_gap.stuck_summary.statement_count }}</div>
+                    </div>
+                </div>
+                <div class="col-4">
+                    <div class="border rounded-2 px-3 py-2 h-100">
+                        <div class="text-muted" style="font-size:0.7rem; text-transform:uppercase;">Students affected</div>
+                        <div class="fs-5 fw-semibold lh-1 mt-1">{{ school_gap.stuck_summary.student_touch_count }}</div>
+                        <div class="text-muted small">of {{ school_gap.stuck_summary.class_size }}</div>
+                    </div>
+                </div>
+                <div class="col-4">
+                    <div class="border rounded-2 px-3 py-2 h-100">
+                        <div class="text-muted" style="font-size:0.7rem; text-transform:uppercase;">Share</div>
+                        <div class="fs-5 fw-semibold lh-1 mt-1">{{ school_gap.stuck_summary.pct_of_class }}%</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        {% if school_gap.subject_heat %}
+        <div class="mb-3" id="school-stuck-filters">
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                <span class="text-muted small me-1">Heat by subject</span>
+                <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none school-stuck-clear"
+                        style="display:none;">Clear filters</button>
+            </div>
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-2" id="school-stuck-subject-chips">
+                {% for h in school_gap.subject_heat %}
+                <button type="button"
+                        class="badge rounded-pill border-0 school-stuck-subject-chip"
+                        data-subject-id="{{ h.id }}"
+                        data-subject="{{ h.name }}"
+                        style="background-color: rgba(220, 53, 69, {{ h.intensity }}); color: #fff; cursor: pointer;"
+                        title="{{ h.student_count }} students · click to filter">
+                    {{ h.name }} <span class="opacity-75">{{ h.statement_count }}</span>
+                </button>
+                {% endfor %}
+            </div>
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-2" id="school-stuck-topic-row" style="display:none;">
+                <span class="text-muted small me-1">Topic</span>
+                <div class="d-flex flex-wrap gap-1" id="school-stuck-topic-chips"></div>
+            </div>
+            <div class="d-flex flex-wrap align-items-center gap-2" id="school-stuck-level-row" style="display:none;">
+                <span class="text-muted small me-1">Level</span>
+                <div class="d-flex flex-wrap gap-1" id="school-stuck-level-chips"></div>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if school_gap.stuck_chart_data.items %}
+        <div class="mb-3">
+            <div class="small text-muted mb-1" id="school-stuck-chart-caption">
+                Students per statement · scroll sideways · click to jump
+            </div>
+            <div style="overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;">
+                <div id="school-stuck-chart-inner" style="height: 220px; min-width: 100%;">
+                    <canvas id="schoolStuckBar"></canvas>
+                </div>
+            </div>
+        </div>
+        {{ school_gap.stuck_chart_data|json_script:"school-stuck-chart-data" }}
+        {% endif %}
+
+        {% if school_gap.stuck_grouped %}
+        <div x-data="{ openId: null, openSubj: null }" id="school-stuck-list">
+            <p class="small text-muted mb-2">Click a subject to expand. Click a statement for students.</p>
+            {% for subj in school_gap.stuck_grouped %}
+            <div class="border-top school-stuck-subj-block"
+                 data-subject="{{ subj.name }}"
+                 data-school-subj="{{ forloop.counter0 }}">
+                <button type="button"
+                        class="btn btn-link text-decoration-none text-start w-100 px-0 py-2"
+                        @click="openSubj = openSubj === {{ forloop.counter0 }} ? null : {{ forloop.counter0 }}">
+                    <h6 class="mb-0 text-primary d-flex align-items-center justify-content-between gap-2">
+                        <span>
+                            <i class="bi me-1" :class="openSubj === {{ forloop.counter0 }} ? 'bi-chevron-down' : 'bi-chevron-right'"></i>
+                            {{ subj.name }}
+                            <span class="text-muted fw-normal small">({{ subj.statement_count }})</span>
+                        </span>
+                        <span class="badge text-bg-light text-dark border fw-normal">{{ subj.count }} marks</span>
+                    </h6>
+                </button>
+                <div x-show="openSubj === {{ forloop.counter0 }}" x-cloak>
+                {% for topic in subj.topics %}
+                <div class="school-stuck-topic-block" data-subject="{{ subj.name }}" data-topic="{{ topic.name }}">
+                <div class="pt-2 pb-1 small fw-semibold text-secondary bg-light border-top px-2 rounded-top">
+                    <i class="bi bi-folder2 me-1"></i>{{ topic.name }}
+                    <span class="text-muted fw-normal">({{ topic.statements|length }})</span>
+                </div>
+                <div class="list-group list-group-flush mb-2">
+                    {% for row in topic.statements %}
+                    <div class="list-group-item px-2 py-2 school-stuck-stmt-row"
+                         id="school-stuck-{{ row.id }}"
+                         data-subj-idx="{{ forloop.parentloop.parentloop.counter0 }}"
+                         data-subject="{{ row.subject }}"
+                         data-topic="{{ row.topic }}"
+                         data-level="{{ row.level }}">
+                        <button type="button"
+                                class="btn btn-link text-start text-decoration-none text-dark w-100 p-0"
+                                @click="openId = openId === {{ row.id }} ? null : {{ row.id }}">
+                            <div class="d-flex align-items-start justify-content-between gap-2">
+                                <div class="min-w-0 flex-grow-1">
+                                    <div class="small fw-semibold">{{ row.text }}</div>
+                                    {% if row.level %}
+                                    <div class="text-muted" style="font-size:0.7rem;">{{ row.level }}</div>
+                                    {% endif %}
+                                    <div class="d-flex align-items-center gap-2 mt-1">
+                                        <div class="progress flex-grow-1" style="height:6px; max-width:160px;">
+                                            <div class="progress-bar {% if row.share_pct >= 50 %}bg-danger{% elif row.share_pct >= 25 %}bg-warning{% else %}bg-secondary{% endif %}"
+                                                 style="width: {{ row.share_pct }}%;"></div>
+                                        </div>
+                                        <span class="text-muted" style="font-size:0.7rem;">{{ row.count }}/{{ school_gap.stuck_summary.class_size }}</span>
+                                    </div>
+                                </div>
+                                <span class="badge text-bg-warning text-dark flex-shrink-0">
+                                    {{ row.count }}
+                                    <i class="bi ms-1" :class="openId === {{ row.id }} ? 'bi-chevron-up' : 'bi-chevron-down'"></i>
+                                </span>
+                            </div>
+                        </button>
+                        <div class="mt-2 ms-1 border-start ps-3" x-show="openId === {{ row.id }}" x-cloak>
+                            {% for stu in row.students %}
+                            <div class="d-flex align-items-center justify-content-between py-1 small {% if not forloop.last %}border-bottom{% endif %}">
+                                <a href="{{ stu.url }}" class="text-decoration-none">{{ stu.name }}</a>
+                                {% if stu.assess_url %}
+                                <a href="{{ stu.assess_url }}" class="btn btn-outline-primary btn-sm py-0">Assess</a>
+                                {% endif %}
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+                </div>
+                {% endfor %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-muted small mb-0">No statements with students on {{ school_gap.stuck_summary.status_label }} for this filter.</p>
+        {% endif %}
+
+        {% else %}
+        {# By status — drillable donut #}
+        <div class="row g-3">
+            <div class="col-lg-5">
+                <div class="d-flex align-items-center flex-wrap gap-1 mb-1">
+                    <h6 class="mb-0 small me-auto" id="school-gap-drill-title">Overall</h6>
+                    <nav id="school-gap-drill-crumb" class="small" style="display:none;"></nav>
+                </div>
+                <div id="school-gap-drill-chart-wrap" style="position:relative; height:240px;">
+                    <canvas id="schoolGapDrillChart"></canvas>
+                </div>
+                <div class="text-center small text-muted mt-1" id="school-gap-drill-caption">
+                    {{ school_gap.overall.total }} latest mark{{ school_gap.overall.total|pluralize }}
+                    <span class="d-block" style="font-size:0.7rem;">Click a slice → subject → statements → students</span>
+                </div>
+            </div>
+            <div class="col-lg-7">
+                <div id="school-gap-drill-panel" style="max-height:320px; overflow:auto;">
+                    <p class="small text-muted mb-0">Click a status slice to drill into subjects and stuck statements.</p>
+                </div>
+            </div>
+        </div>
+        {{ school_gap.drill|json_script:"school-gap-drill-data" }}
+        {{ school_gap.overall|json_script:"school-gap-overall" }}
+        {% endif %}
     </div>
 </div>
 {% endif %}
@@ -404,8 +626,13 @@
 {% endif %}
 
 {# ── CHART.JS ─────────────────────────────────────────────────── #}
-{% if view_mode != "table" and chart_data_json != "{}" %}
+{% if school_gap.enabled or view_mode != "table" and chart_data_json != "{}" %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+{% endif %}
+{% if gap_mode == 'statements' and school_gap.enabled %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+{% endif %}
+{% if view_mode != "table" and chart_data_json != "{}" %}
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const chartData = JSON.parse('{{ chart_data_json|escapejs }}');
@@ -417,6 +644,11 @@ document.addEventListener('DOMContentLoaded', function() {
     ];
 
     function formatDate(iso) { const [y,m,d] = iso.split('-'); return d+'-'+m+'-'+y; }
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
 
     const datasets = [];
     const allDates = new Set();
@@ -441,7 +673,10 @@ document.addEventListener('DOMContentLoaded', function() {
         colIdx++;
     }
 
-    new Chart(document.getElementById('schoolProgressChart'), {
+    const schoolCanvas = document.getElementById('schoolProgressChart');
+    if (!schoolCanvas) return;
+
+    const schoolChart = new Chart(schoolCanvas, {
         type: 'line',
         data: { datasets },
         options: {
@@ -485,13 +720,482 @@ document.addEventListener('DOMContentLoaded', function() {
                         },
                     },
                 },
-                legend: {
-                    position: 'bottom',
-                    labels: { boxWidth: 14, padding: 12, font: { size: 12 } },
-                },
+                legend: { display: false },
             },
         },
     });
+
+    const filterWrap = document.getElementById('schoolChartClassFilters');
+    function syncFilterButtons() {
+        if (!filterWrap) return;
+        filterWrap.querySelectorAll('[data-ds-idx]').forEach(function (btn) {
+            const idx = parseInt(btn.getAttribute('data-ds-idx'), 10);
+            const on = schoolChart.isDatasetVisible(idx);
+            btn.classList.toggle('active', on);
+            btn.style.opacity = on ? '1' : '0.45';
+            btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+    }
+    if (filterWrap) {
+        filterWrap.innerHTML = datasets.map(function (ds, i) {
+            return '<button type="button" class="btn btn-sm py-0 px-2 active school-chart-class-btn"' +
+                ' data-ds-idx="' + i + '"' +
+                ' style="border-color:' + esc(ds.borderColor) + '; color:' + esc(ds.borderColor) + ';">' +
+                '<span class="me-1" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' +
+                esc(ds.borderColor) + ';"></span>' + esc(ds.label) + '</button>';
+        }).join('');
+        filterWrap.querySelectorAll('[data-ds-idx]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const idx = parseInt(btn.getAttribute('data-ds-idx'), 10);
+                schoolChart.setDatasetVisibility(idx, !schoolChart.isDatasetVisible(idx));
+                schoolChart.update();
+                syncFilterButtons();
+            });
+        });
+        syncFilterButtons();
+    }
+    const showAllBtn = document.getElementById('schoolChartShowAll');
+    const hideAllBtn = document.getElementById('schoolChartHideAll');
+    if (showAllBtn) {
+        showAllBtn.addEventListener('click', function () {
+            datasets.forEach(function (_, i) { schoolChart.setDatasetVisibility(i, true); });
+            schoolChart.update();
+            syncFilterButtons();
+        });
+    }
+    if (hideAllBtn) {
+        hideAllBtn.addEventListener('click', function () {
+            datasets.forEach(function (_, i) { schoolChart.setDatasetVisibility(i, false); });
+            schoolChart.update();
+            syncFilterButtons();
+        });
+    }
+});
+</script>
+{% endif %}
+
+{% if school_gap.enabled and gap_mode == 'statements' and school_gap.stuck_chart_data.items %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (typeof Chart === 'undefined') return;
+    const el = document.getElementById('school-stuck-chart-data');
+    const canvas = document.getElementById('schoolStuckBar');
+    const inner = document.getElementById('school-stuck-chart-inner');
+    if (!el || !canvas || !inner) return;
+    const payload = JSON.parse(el.textContent);
+    const allItems = payload.items || [];
+    if (!allItems.length) return;
+
+    const defaultLimit = payload.default_limit || 40;
+    const colour = payload.colour || '#dc3545';
+    let filter = { subject: '', topic: '', level: '' };
+    let chart = null;
+    let visibleItems = [];
+
+    const topicRow = document.getElementById('school-stuck-topic-row');
+    const levelRow = document.getElementById('school-stuck-level-row');
+    const topicChips = document.getElementById('school-stuck-topic-chips');
+    const levelChips = document.getElementById('school-stuck-level-chips');
+    const clearBtn = document.querySelector('.school-stuck-clear');
+    const captionEl = document.getElementById('school-stuck-chart-caption');
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
+    function filteredAll() {
+        return allItems.filter(function (i) {
+            if (filter.subject && i.subject !== filter.subject) return false;
+            if (filter.topic && i.topic !== filter.topic) return false;
+            if (filter.level && (i.level || '') !== filter.level) return false;
+            return true;
+        });
+    }
+    function displayItems() {
+        const matched = filteredAll().slice().sort(function (a, b) {
+            return b.count - a.count || a.text.localeCompare(b.text);
+        });
+        // Unfiltered: show top N. Filtered: show all matches (cap at 80 for UX).
+        if (!filter.subject && !filter.topic && !filter.level) {
+            return matched.slice(0, defaultLimit);
+        }
+        return matched.slice(0, 80);
+    }
+    function uniqueSorted(values) {
+        return Array.from(new Set(values.filter(Boolean))).sort(function (a, b) {
+            return a.localeCompare(b, undefined, { numeric: true });
+        });
+    }
+    function renderFacetChips(container, values, active, dataAttr, onClick) {
+        if (!container) return;
+        container.innerHTML = values.map(function (v) {
+            const isOn = active === v;
+            return '<button type="button" class="badge rounded-pill border school-stuck-facet-chip' +
+                (isOn ? ' text-bg-danger' : ' text-bg-light') + '"' +
+                ' data-' + dataAttr + '="' + esc(v) + '"' +
+                ' style="cursor:pointer;">' + esc(v) + '</button>';
+        }).join('');
+        container.querySelectorAll('[data-' + dataAttr + ']').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                onClick(btn.getAttribute('data-' + dataAttr));
+            });
+        });
+    }
+    function syncFacets() {
+        const subjectMatched = allItems.filter(function (i) {
+            return !filter.subject || i.subject === filter.subject;
+        });
+        if (filter.subject) {
+            if (topicRow) topicRow.style.display = '';
+            const topics = uniqueSorted(subjectMatched.map(function (i) { return i.topic; }));
+            renderFacetChips(topicChips, topics, filter.topic, 'topic', function (topic) {
+                filter.topic = filter.topic === topic ? '' : topic;
+                filter.level = '';
+                applyFilters();
+            });
+        } else if (topicRow) {
+            topicRow.style.display = 'none';
+            if (topicChips) topicChips.innerHTML = '';
+        }
+
+        if (filter.subject && filter.topic) {
+            if (levelRow) levelRow.style.display = '';
+            const levels = uniqueSorted(
+                subjectMatched
+                    .filter(function (i) { return i.topic === filter.topic; })
+                    .map(function (i) { return i.level || ''; })
+            );
+            if (!levels.length) {
+                if (levelRow) levelRow.style.display = 'none';
+            } else {
+                renderFacetChips(levelChips, levels, filter.level, 'level', function (level) {
+                    filter.level = filter.level === level ? '' : level;
+                    applyFilters();
+                });
+            }
+        } else if (levelRow) {
+            levelRow.style.display = 'none';
+            if (levelChips) levelChips.innerHTML = '';
+        }
+
+        document.querySelectorAll('.school-stuck-subject-chip').forEach(function (btn) {
+            const on = filter.subject && btn.getAttribute('data-subject') === filter.subject;
+            btn.style.outline = on ? '2px solid #212529' : 'none';
+            btn.style.outlineOffset = on ? '2px' : '0';
+            btn.style.opacity = (!filter.subject || on) ? '1' : '0.45';
+        });
+        if (clearBtn) {
+            clearBtn.style.display = (filter.subject || filter.topic || filter.level) ? '' : 'none';
+        }
+    }
+    function syncList() {
+        document.querySelectorAll('.school-stuck-subj-block').forEach(function (block) {
+            const subj = block.getAttribute('data-subject') || '';
+            const showSubj = !filter.subject || subj === filter.subject;
+            block.style.display = showSubj ? '' : 'none';
+            if (!showSubj) return;
+            block.querySelectorAll('.school-stuck-topic-block').forEach(function (topicBlock) {
+                const topic = topicBlock.getAttribute('data-topic') || '';
+                const showTopic = !filter.topic || topic === filter.topic;
+                topicBlock.style.display = showTopic ? '' : 'none';
+                if (!showTopic) return;
+                topicBlock.querySelectorAll('.school-stuck-stmt-row').forEach(function (row) {
+                    const level = row.getAttribute('data-level') || '';
+                    const showLevel = !filter.level || level === filter.level;
+                    row.style.display = showLevel ? '' : 'none';
+                });
+            });
+        });
+    }
+    function paintChart() {
+        visibleItems = displayItems();
+        const barW = 56;
+        const minW = Math.max(inner.parentElement.clientWidth || 400, Math.max(visibleItems.length, 1) * barW);
+        inner.style.width = minW + 'px';
+        if (chart) chart.destroy();
+        if (captionEl) {
+            const parts = [];
+            if (filter.subject) parts.push(filter.subject);
+            if (filter.topic) parts.push(filter.topic);
+            if (filter.level) parts.push(filter.level);
+            captionEl.textContent = parts.length
+                ? ('Showing ' + visibleItems.length + ' statement' + (visibleItems.length === 1 ? '' : 's') +
+                    ' · ' + parts.join(' › ') + ' · click a bar to jump')
+                : ('Top ' + visibleItems.length + ' statements · scroll sideways · click subject chips to filter');
+        }
+        chart = new Chart(canvas, {
+            type: 'bar',
+            data: {
+                labels: visibleItems.map(function (i) { return i.label; }),
+                datasets: [{
+                    label: 'Students on ' + (payload.status_label || ''),
+                    data: visibleItems.map(function (i) { return i.count; }),
+                    backgroundColor: colour,
+                    borderWidth: 0,
+                    borderRadius: 3,
+                    maxBarThickness: 36,
+                }],
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            title: function (tips) {
+                                const i = visibleItems[tips[0].dataIndex];
+                                return i ? i.text : '';
+                            },
+                            afterTitle: function (tips) {
+                                const i = visibleItems[tips[0].dataIndex];
+                                if (!i) return '';
+                                return i.subject +
+                                    (i.topic ? ' · ' + i.topic : '') +
+                                    (i.level ? ' · ' + i.level : '');
+                            },
+                            label: function (tip) {
+                                return tip.parsed.y + ' student' + (tip.parsed.y === 1 ? '' : 's');
+                            },
+                        },
+                    },
+                },
+                scales: {
+                    x: {
+                        ticks: { maxRotation: 60, minRotation: 45, autoSkip: false, font: { size: 10 } },
+                        grid: { display: false },
+                    },
+                    y: {
+                        beginAtZero: true,
+                        ticks: { precision: 0, stepSize: 1 },
+                        title: { display: true, text: 'Students', font: { size: 11 } },
+                    },
+                },
+                onClick: function (evt, els) {
+                    if (!els.length) return;
+                    const item = visibleItems[els[0].index];
+                    if (!item) return;
+                    const target = document.getElementById('school-stuck-' + item.id);
+                    if (target) {
+                        const subjIdx = target.getAttribute('data-subj-idx');
+                        const root = target.closest('[x-data]');
+                        if (root && window.Alpine && subjIdx !== null) {
+                            const data = Alpine.$data(root);
+                            data.openSubj = parseInt(subjIdx, 10);
+                            data.openId = item.id;
+                        }
+                        setTimeout(function () {
+                            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            target.classList.add('bg-warning-subtle');
+                            setTimeout(function () { target.classList.remove('bg-warning-subtle'); }, 1600);
+                        }, 50);
+                    }
+                },
+            },
+        });
+        canvas.style.cursor = 'pointer';
+    }
+    function applyFilters() {
+        syncFacets();
+        syncList();
+        paintChart();
+    }
+
+    document.querySelectorAll('.school-stuck-subject-chip').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            const name = btn.getAttribute('data-subject') || '';
+            if (filter.subject === name) {
+                filter = { subject: '', topic: '', level: '' };
+            } else {
+                filter = { subject: name, topic: '', level: '' };
+            }
+            applyFilters();
+        });
+    });
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+            filter = { subject: '', topic: '', level: '' };
+            applyFilters();
+        });
+    }
+    applyFilters();
+});
+</script>
+{% endif %}
+
+{% if school_gap.enabled and gap_mode == 'status' %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (typeof Chart === 'undefined') return;
+    const drillEl = document.getElementById('school-gap-drill-data');
+    const overallEl = document.getElementById('school-gap-overall');
+    const canvas = document.getElementById('schoolGapDrillChart');
+    if (!drillEl || !overallEl || !canvas) return;
+    const drill = JSON.parse(drillEl.textContent);
+    const overall = JSON.parse(overallEl.textContent);
+    const STATUS_ORDER = [
+        { code: 'NYA', label: 'Not Assessed', color: '#6c757d' },
+        { code: 'EME', label: 'Emerging', color: '#dc3545' },
+        { code: 'DEV', label: 'Developing', color: '#fd7e14' },
+        { code: 'SEC', label: 'Secure', color: '#198754' },
+    ];
+    const crumbEl = document.getElementById('school-gap-drill-crumb');
+    const captionEl = document.getElementById('school-gap-drill-caption');
+    const titleEl = document.getElementById('school-gap-drill-title');
+    const panelEl = document.getElementById('school-gap-drill-panel');
+    const chartWrap = document.getElementById('school-gap-drill-chart-wrap');
+    const rootCaption = captionEl ? captionEl.innerHTML : '';
+    let chart = null;
+    let state = { status: null, subject: null };
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+        });
+    }
+    function trunc(t, n) {
+        t = String(t || '');
+        return t.length > n ? t.slice(0, n - 1) + '…' : t;
+    }
+    function killChart() { if (chart) { chart.destroy(); chart = null; } }
+    function setCrumb(parts) {
+        if (!crumbEl) return;
+        if (!parts.length) { crumbEl.style.display = 'none'; crumbEl.innerHTML = ''; return; }
+        crumbEl.style.display = 'block';
+        crumbEl.innerHTML = parts.map(function (p) {
+            return p.go
+                ? '<a href="#" class="text-decoration-none" data-go="' + p.go + '">' + esc(p.label) + '</a>'
+                : '<span class="text-muted">' + esc(p.label) + '</span>';
+        }).join(' <span class="text-muted">/</span> ');
+        crumbEl.querySelectorAll('[data-go]').forEach(function (a) {
+            a.addEventListener('click', function (e) {
+                e.preventDefault();
+                const go = a.getAttribute('data-go');
+                if (go === 'root') showRoot();
+                else if (go === 'status' && state.status) showStatus(state.status);
+                else if (go === 'subject' && state.status && state.subject) showSubject(state.status, state.subject);
+            });
+        });
+    }
+    function paint(labels, data, colors, onClick) {
+        killChart();
+        if (chartWrap) chartWrap.style.display = 'block';
+        chart = new Chart(canvas, {
+            type: 'doughnut',
+            data: { labels: labels, datasets: [{ data: data, backgroundColor: colors, borderWidth: 1 }] },
+            options: {
+                responsive: true, maintainAspectRatio: false, cutout: '55%',
+                plugins: { legend: { position: 'bottom' }, tooltip: { enabled: true } },
+                onClick: onClick || null,
+            },
+        });
+        canvas.style.cursor = onClick ? 'pointer' : 'default';
+    }
+    function renderPanel(html) { if (panelEl) panelEl.innerHTML = html; }
+
+    function showRoot() {
+        state = { status: null, subject: null };
+        setCrumb([]);
+        if (titleEl) titleEl.textContent = 'Overall';
+        if (captionEl) captionEl.innerHTML = rootCaption;
+        const labels = [], data = [], colors = [];
+        STATUS_ORDER.forEach(function (s) {
+            const n = overall[s.code] || 0;
+            if (n > 0) { labels.push(s.label); data.push(n); colors.push(s.color); }
+        });
+        paint(labels, data, colors, function (evt, els) {
+            if (!els.length) return;
+            showStatus(chart.data.labels[els[0].index]);
+        });
+        renderPanel('<p class="small text-muted mb-0">Click a status slice to drill into subjects and stuck statements.</p>');
+    }
+    function showStatus(statusLabel) {
+        const st = drill.statuses && drill.statuses[statusLabel];
+        if (!st) return;
+        state = { status: statusLabel, subject: null };
+        setCrumb([{ label: 'Overall', go: 'root' }, { label: statusLabel }]);
+        if (titleEl) titleEl.textContent = statusLabel;
+        if (captionEl) captionEl.innerHTML = 'By subject · click for statements';
+        const groups = st.groups || [];
+        paint(
+            groups.map(function (g) { return g.name; }),
+            groups.map(function (g) { return g.count; }),
+            groups.map(function () { return st.color; }),
+            function (evt, els) {
+                if (!els.length) return;
+                showSubject(statusLabel, groups[els[0].index]);
+            }
+        );
+        renderPanel(
+            '<div class="small fw-semibold mb-1">' + esc(statusLabel) + ' by subject</div>' +
+            '<div class="list-group list-group-flush">' +
+            groups.map(function (g, i) {
+                return '<button type="button" class="list-group-item list-group-item-action px-0 py-1 small d-flex justify-content-between" data-idx="' + i + '">' +
+                    '<span class="text-truncate">' + esc(g.name) + '</span><span class="badge text-bg-secondary">' + g.count + '</span></button>';
+            }).join('') + '</div>'
+        );
+        panelEl.querySelectorAll('[data-idx]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                showSubject(statusLabel, groups[parseInt(btn.getAttribute('data-idx'), 10)]);
+            });
+        });
+    }
+    function showSubject(statusLabel, group) {
+        if (!group) return;
+        state = { status: statusLabel, subject: group };
+        setCrumb([
+            { label: 'Overall', go: 'root' },
+            { label: statusLabel, go: 'status' },
+            { label: group.name },
+        ]);
+        if (titleEl) titleEl.textContent = group.name;
+        if (chartWrap) chartWrap.style.display = 'none';
+        killChart();
+        if (captionEl) captionEl.innerHTML = 'Statements · click for students';
+        const stmts = group.statements || [];
+        renderPanel(
+            '<div class="small fw-semibold mb-1">' + esc(statusLabel) + ' in ' + esc(group.name) + '</div>' +
+            '<div class="list-group list-group-flush">' +
+            stmts.map(function (s, i) {
+                return '<button type="button" class="list-group-item list-group-item-action px-0 py-1 small text-start" data-stmt="' + i + '">' +
+                    '<div class="d-flex justify-content-between gap-2">' +
+                    '<span class="text-truncate pe-1" title="' + esc(s.text) + '">' + esc(trunc(s.text, 72)) + '</span>' +
+                    '<span class="badge text-bg-warning text-dark">' + s.count + '</span></div></button>';
+            }).join('') + '</div>'
+        );
+        panelEl.querySelectorAll('[data-stmt]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                showStatement(statusLabel, group, stmts[parseInt(btn.getAttribute('data-stmt'), 10)]);
+            });
+        });
+    }
+    function showStatement(statusLabel, group, stmt) {
+        if (!stmt) return;
+        state = { status: statusLabel, subject: group };
+        setCrumb([
+            { label: 'Overall', go: 'root' },
+            { label: statusLabel, go: 'status' },
+            { label: group.name, go: 'subject' },
+            { label: 'Students' },
+        ]);
+        if (titleEl) titleEl.textContent = trunc(stmt.text, 40);
+        if (chartWrap) chartWrap.style.display = 'none';
+        killChart();
+        if (captionEl) captionEl.innerHTML = esc(trunc(stmt.text, 100));
+        const students = stmt.students || [];
+        renderPanel(
+            '<div class="small fw-semibold mb-1">' + students.length + ' student' + (students.length === 1 ? '' : 's') + '</div>' +
+            '<div class="list-group list-group-flush">' +
+            students.map(function (s) {
+                return '<div class="list-group-item px-0 py-1 small d-flex justify-content-between align-items-center">' +
+                    '<a class="text-decoration-none text-truncate pe-2" href="' + esc(s.url) + '">' + esc(s.name) + '</a>' +
+                    (s.assess_url ? '<a class="btn btn-outline-primary btn-sm py-0" href="' + esc(s.assess_url) + '">Assess</a>' : '') +
+                    '</div>';
+            }).join('') + '</div>'
+        );
+    }
+    showRoot();
 });
 </script>
 {% endif %}

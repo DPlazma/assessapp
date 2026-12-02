@@ -1,4 +1,4 @@
-from core.models import AcademicYear
+from core.models import AcademicYear, SchoolSettings
 
 
 def staff_role(request):
@@ -45,4 +45,27 @@ def active_academic_year(request):
     return {
         "active_year": active,
         "all_academic_years": all_years,
+    }
+
+
+def school_branding(request):
+    """Inject school name, logo, and pathway helpers into every template."""
+    try:
+        school = SchoolSettings.load()
+    except Exception:
+        return {
+            "school": None,
+            "school_name": "AssessApp",
+            "pathway_choices": [],
+            "phase_choices": [],
+            "grouping_label": "Pathway",
+            "grouping_label_plural": "Pathways",
+        }
+    return {
+        "school": school,
+        "school_name": school.organisation_name or "AssessApp",
+        "pathway_choices": school.get_pathway_choices(enabled_only=True),
+        "phase_choices": school.get_phase_choices(),
+        "grouping_label": school.grouping_label or "Pathway",
+        "grouping_label_plural": school.grouping_label_plural or "Pathways",
     }

@@ -13,6 +13,21 @@
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
     <h5 class="mb-0"><i class="bi bi-bar-chart-line me-2"></i>{{ class_group.name }} — Class Progress</h5>
     <div class="d-flex gap-2 align-items-center flex-wrap">
+        <div class="btn-group btn-group-sm" role="group">
+            <a href="{% url 'assessments:class_progress' class_group.pk %}?{{ request.GET.urlencode }}"
+               class="btn btn-primary">
+                <i class="bi bi-bar-chart-line me-1"></i>Progress
+            </a>
+            <a href="{% url 'assessments:class_analysis' class_group.pk %}"
+               class="btn btn-outline-primary">
+                <i class="bi bi-search me-1"></i>Analysis
+            </a>
+            <a href="{% url 'reports:cohort_report' %}?class_group={{ class_group.pk }}"
+               class="btn btn-outline-primary"
+               title="Cohort report for this class">
+                <i class="bi bi-grid-3x3-gap me-1"></i>Cohort
+            </a>
+        </div>
         {# View toggle #}
         <div class="btn-group btn-group-sm" role="group">
             <button type="button" class="btn btn-outline-primary {% if view_mode == 'chart' %}active{% endif %}"
@@ -216,21 +231,29 @@
             {% if compare_mode == "class" %}
             Comparison: {{ class_group.name }} vs {{ compare_label }}
             {% else %}
-            Comparison: {{ period_label }} vs {{ compare_label }}
+            Comparison: {{ class_group.name }} · {{ period_label }} vs {{ compare_label }}
             {% endif %}
         </strong>
+        {% if compare_note %}
+        <div class="small text-muted mt-1 fw-normal">{{ compare_note }}</div>
+        {% endif %}
     </div>
     <div class="card-body">
         <div class="comparison-grid">
             {# Current period #}
             <div>
-                <h6 class="text-center mb-3">
+                <h6 class="text-center mb-1">
                     {% if compare_mode == "class" %}
                     {{ class_group.name }}
                     {% else %}
-                    {{ period_label }}
+                    {{ class_group.name }} · {{ period_label }}
                     {% endif %}
                 </h6>
+                {% if current_cohort_label %}
+                <div class="text-center text-muted small mb-3">{{ current_cohort_label }}</div>
+                {% else %}
+                <div class="mb-3"></div>
+                {% endif %}
                 {% for ad in area_data %}
                 <div class="mb-3">
                     <div class="fw-bold small mb-1">{{ ad.area.name }}</div>
@@ -251,7 +274,12 @@
             </div>
             {# Comparison period #}
             <div>
-                <h6 class="text-center mb-3">{{ compare_label }}</h6>
+                <h6 class="text-center mb-1">{{ compare_label }}</h6>
+                {% if compare_cohort_label %}
+                <div class="text-center text-muted small mb-3">{{ compare_cohort_label }}</div>
+                {% else %}
+                <div class="mb-3"></div>
+                {% endif %}
                 {% for ad in compare_data.area_data %}
                 <div class="mb-3">
                     <div class="fw-bold small mb-1">{{ ad.area.name }}</div>
@@ -277,13 +305,13 @@
 
 {# ── DATA TABLES ──────────────────────────────────────────────── #}
 {% if view_mode != "chart" %}
-{% if compare_mode == "class" and compare_data %}
+{% if compare_data and compare_mode == "class" or compare_data and compare_mode == "term" %}
 <div class="row g-3 align-items-start">
     <div class="col-12 col-xl-6">
         <div class="card mb-3 border-primary-subtle">
             <div class="card-header bg-primary bg-opacity-10">
-                <strong>{{ class_group.name }}</strong>
-                <span class="text-muted small ms-2">Current class</span>
+                <strong>{{ class_group.name }}{% if compare_mode == "term" %} · {{ period_label }}{% endif %}</strong>
+                <span class="text-muted small ms-2">{% if current_cohort_label %}{{ current_cohort_label }}{% else %}Current{% endif %}</span>
             </div>
         </div>
         {% include "assessments/_class_progress_area_cards.html" with area_data=area_data collapse_prefix="current" empty_message="No assessment areas found for this class. Assign a framework first." %}
@@ -292,10 +320,12 @@
         <div class="card mb-3 border-info-subtle">
             <div class="card-header bg-info bg-opacity-10">
                 <strong>{{ compare_label }}</strong>
-                <span class="text-muted small ms-2">Compared class</span>
+                <span class="text-muted small ms-2 d-block d-md-inline">
+                    {% if compare_cohort_label %}{{ compare_cohort_label }}{% elif compare_mode == "class" %}Compared class{% endif %}
+                </span>
             </div>
         </div>
-        {% include "assessments/_class_progress_area_cards.html" with area_data=compare_data.area_data collapse_prefix="compare" empty_message="No assessment areas found for the compared class." %}
+        {% include "assessments/_class_progress_area_cards.html" with area_data=compare_data.area_data collapse_prefix="compare" empty_message="No assessment data for the compared period." %}
     </div>
 </div>
 {% else %}

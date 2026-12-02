@@ -52,3 +52,41 @@ def student_url(context, student, subject=None):
     request = context.get("request")
     user = getattr(request, "user", None) if request else None
     return student_landing_url(user, student, subject)
+
+
+@register.simple_tag(takes_context=True)
+def get_assessable_subjects(context, student):
+    """Subjects this user can record assessments for on ``student``.
+
+    Mirrors Progress / student hub subject scoping (assigned frameworks only).
+    """
+    request = context.get("request")
+    user = getattr(request, "user", None) if request else None
+    if not user or not getattr(user, "is_authenticated", False) or not student:
+        return []
+
+    from assessments.models import FrameworkAssignment
+    from assessments.views import _can_assess_student
+    from students.models import Subject
+
+    fw_ids = set(
+        FrameworkAssignment.objects.filter(student=student).values_list(
+            "framework_id", flat=True
+        )
+    )
+    cg_id = getattr(student, "class_group_id", None)
+    if cg_id:
+        fw_ids |= set(
+            FrameworkAssignment.objects.filter(class_group_id=cg_id).values_list(
+                "framework_id", flat=True
+            )
+        )
+    if not fw_ids:
+        return []
+
+    subjects = (
+        Subject.objects.filter(assessment_areas__framework_id__in=fw_ids)
+        .distinct()
+        .order_by("order", "name")
+    )
+    return [s for s in subjects if _can_assess_student(user, student, s)]

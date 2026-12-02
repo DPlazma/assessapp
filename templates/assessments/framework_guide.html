@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% load assess_tags %}
+{% block breadcrumb %}
+<nav aria-label="breadcrumb" class="container-fluid pt-2">
+    <ol class="breadcrumb mb-0 small">
+        <li class="breadcrumb-item"><a href="{% url 'core:dashboard' %}"><i class="bi bi-house-door"></i></a></li>
+        <li class="breadcrumb-item"><a href="{% url 'assessments:framework_hub' %}">Frameworks</a></li>
+        <li class="breadcrumb-item active">{{ framework.name }}</li>
+    </ol>
+</nav>
+{% endblock %}
+{% block title %}{{ framework.name }} — Guide — AssessApp{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <h4 class="mb-1">
+            <a href="{% url 'assessments:framework_hub' %}" class="text-decoration-none text-muted">
+                <i class="bi bi-arrow-left me-2"></i>
+            </a>
+            <i class="bi bi-journal-text text-primary me-1"></i>{{ framework.name }}
+        </h4>
+        {% if framework.description %}
+        <p class="text-muted mb-0">{{ framework.description }}</p>
+        {% else %}
+        <p class="text-muted mb-0 small">Framework guide for teachers</p>
+        {% endif %}
+    </div>
+    <div class="d-flex gap-2 flex-wrap">
+        {% if can_edit_guide %}
+        <a href="{% url 'assessments:framework_guide_edit' framework.pk %}" class="btn btn-sm btn-primary">
+            <i class="bi bi-pencil me-1"></i>Edit guide
+        </a>
+        <a href="{% url 'assessments:framework_detail' framework.pk %}" class="btn btn-sm btn-outline-secondary">
+            <i class="bi bi-bricks me-1"></i>Manage framework
+        </a>
+        {% endif %}
+    </div>
+</div>
+
+{% if sections or attachments %}
+<div class="row g-3">
+    <div class="col-lg-{% if attachments %}8{% else %}12{% endif %}">
+        {% for section in sections %}
+        <div class="card border-0 shadow-sm mb-3" id="section-{{ section.pk }}">
+            <div class="card-body">
+                <h5 class="mb-3">{{ section.title }}</h5>
+                {% if section.body %}
+                <div class="framework-guide-body">{{ section.body|content_html }}</div>
+                {% else %}
+                <p class="text-muted mb-0 small">No content yet.</p>
+                {% endif %}
+            </div>
+        </div>
+        {% empty %}
+        <div class="text-center text-muted py-4">
+            <p class="mb-0">No written sections yet — documents are listed alongside.</p>
+        </div>
+        {% endfor %}
+    </div>
+    {% if attachments %}
+    <div class="col-lg-4">
+        <div class="card border-0 shadow-sm sticky-lg-top" style="top: 1rem;">
+            <div class="card-header bg-white">
+                <h6 class="mb-0"><i class="bi bi-paperclip me-1"></i>Documents</h6>
+            </div>
+            <ul class="list-group list-group-flush">
+                {% for att in attachments %}
+                <li class="list-group-item">
+                    <a href="{{ att.file.url }}" class="text-decoration-none" target="_blank" rel="noopener">
+                        <i class="bi bi-file-earmark me-1"></i>{{ att.title }}
+                    </a>
+                    {% if att.original_filename and att.original_filename != att.title %}
+                    <div class="text-muted" style="font-size:0.7rem;">{{ att.original_filename }}</div>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% else %}
+<div class="text-center text-muted py-5">
+    <i class="bi bi-journal-text" style="font-size: 2.5rem;"></i>
+    <p class="mt-3 mb-1">No guide content yet for this framework.</p>
+    {% if can_edit_guide %}
+    <p class="small mb-3">Add headings and notes so teachers know how to use it.</p>
+    <a href="{% url 'assessments:framework_guide_edit' framework.pk %}" class="btn btn-primary btn-sm">
+        <i class="bi bi-pencil me-1"></i>Start writing the guide
+    </a>
+    {% else %}
+    <p class="small mb-0">Ask a subject lead or SLT to add the guide.</p>
+    {% endif %}
+</div>
+{% endif %}
+{% endblock %}

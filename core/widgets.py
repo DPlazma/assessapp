@@ -52,6 +52,451 @@ def get_role_group(user):
     return "teacher"
 
 
+def role_can_access_widget(role_group, widget):
+    """Whether this role may see the widget (gallery + dashboard).
+
+    Pathway leads inherit widgets that list ``teacher`` (they also teach).
+    """
+    roles = widget.get("roles")
+    if not roles:
+        return True
+    if role_group in roles:
+        return True
+    if role_group == "pathway_lead" and "teacher" in roles:
+        return True
+    return False
+
+
+STATUS_RANK = {"NYA": 0, "EME": 1, "DEV": 2, "SEC": 3}
+STATUS_SHORT = {"NYA": "N", "EME": "E", "DEV": "D", "SEC": "S"}
+
+
+def _lead_scope_filters(user):
+    """Return (student_q, statement_q) Q objects for lead/SLT mark widgets.
+
+    ``statement_q`` is None when not subject-scoped.
+    """
+    from django.db.models import Q
+
+    role = get_role_group(user)
+    profile = getattr(user, "staffprofile", None)
+    student_q = Q(is_active=True)
+    statement_q = None
+
+    if role == "pathway_lead" and profile and profile.lead_pathway:
+        student_q &= Q(pathway=profile.lead_pathway)
+    elif role == "lead":
+        from staff.models import SubjectLead
+
+        subject_ids = list(
+            SubjectLead.objects.filter(user=user).values_list("subject_id", flat=True)
+        )
+        if subject_ids:
+            statement_q = Q(statement__area__subject_id__in=subject_ids)
+        else:
+            # No subjects assigned — fall back to their class students only
+            from staff.models import ClassAssignment
+
+            class_ids = list(
+                ClassAssignment.objects.filter(user=user).values_list(
+                    "class_group_id", flat=True
+                )
+            )
+            student_q &= Q(class_group_id__in=class_ids) if class_ids else Q(pk__in=[])
+    elif role != "slt":
+        student_q = Q(pk__in=[])
+
+    return student_q, statement_q
+
+
+def _gap_full_analysis_url(user):
+    """School Progress URL with remit filters pre-selected for the Full analysis link."""
+    from urllib.parse import urlencode
+    from django.urls import reverse
+
+    role = get_role_group(user)
+    profile = getattr(user, "staffprofile", None)
+    params = [("gap_mode", "status")]
+
+    if role == "pathway_lead" and profile and profile.lead_pathway:
+        params.append(("pathway", profile.lead_pathway))
+    elif role == "lead":
+        from staff.models import SubjectLead
+
+        for sid in SubjectLead.objects.filter(user=user).values_list(
+            "subject_id", flat=True
+        ):
+            params.append(("subject", sid))
+
+    base = reverse("assessments:school_progress")
+    return f"{base}?{urlencode(params)}#school-gap-analysis"
+
+
+def collect_mark_changes(
+    user,
+    *,
+    days=14,
+    limit=80,
+    assessor_id=None,
+    subject_id=None,
+    regressions_only=False,
+    with_prev=True,
+    count_total=True,
+):
+    """Return mark-change entries for a lead/SLT user.
+
+    Each entry: record, prev_status, is_change, is_regression, who, when, subject.
+    ``with_prev=False`` skips previous-status lookup (faster for the widget).
+    """
+    from django.db.models import Q
+
+    from assessments.models import AssessmentRecord
+    from students.models import Student
+
+    role = get_role_group(user)
+    if role not in {"slt", "pathway_lead", "lead"}:
+        return [], 0
+
+    student_q, statement_q = _lead_scope_filters(user)
+    student_ids = list(Student.objects.filter(student_q).values_list("pk", flat=True))
+    if not student_ids:
+        return [], 0
+
+    cutoff = timezone.now() - timezone.timedelta(days=days)
+    qs = (
+        AssessmentRecord.objects.filter(
+            student_id__in=student_ids,
+            created_at__gte=cutoff,
+        )
+        .select_related(
+            "student",
+            "student__class_group",
+            "assessed_by",
+            "statement__area__subject",
+        )
+        .order_by("-created_at", "-pk")
+    )
+    if statement_q is not None:
+        qs = qs.filter(statement_q)
+    if assessor_id:
+        qs = qs.filter(assessed_by_id=assessor_id)
+    if subject_id:
+        qs = qs.filter(statement__area__subject_id=subject_id)
+
+    # Cap the scan before building prev maps — never pull unbounded history
+    scan_limit = min(max(limit * 3, limit), 300) if regressions_only else limit
+    records = list(qs[:scan_limit])
+    if not records:
+        return [], 0
+
+    prev_map = {}
+    if with_prev or regressions_only:
+        pair_q = Q()
+        for student_id, statement_id in {(r.student_id, r.statement_id) for r in records}:
+            pair_q |= Q(student_id=student_id, statement_id=statement_id)
+        from assessments.models import previous_status_map
+
+        prev_map = previous_status_map(pair_q)
+    entries = []
+    for r in records:
+        prev = prev_map.get(r.pk)
+        is_regression = bool(
+            prev and STATUS_RANK.get(r.status, 0) < STATUS_RANK.get(prev, 0)
+        )
+        if regressions_only and not is_regression:
+            continue
+        entries.append({
+            "record": r,
+            "prev_status": prev,
+            "is_change": bool(prev and prev != r.status),
+            "is_regression": is_regression,
+            "who": (
+                r.assessed_by.get_full_name() or r.assessed_by.username
+                if r.assessed_by
+                else "Unknown"
+            ),
+            "assessor_id": r.assessed_by_id,
+            "when": r.created_at,
+            "subject": (
+                r.statement.area.subject.name
+                if r.statement and r.statement.area
+                else "—"
+            ),
+            "subject_id": (
+                r.statement.area.subject_id
+                if r.statement and r.statement.area
+                else None
+            ),
+        })
+        if len(entries) >= limit:
+            break
+
+    if not count_total:
+        total = len(entries)
+    elif regressions_only:
+        total = len(entries)
+    else:
+        total = qs.count()
+    return entries, total
+
+
+def group_mark_changes_by_assessor(entries, *, per_person=None):
+    """Group entries by assessor, most recently active first."""
+    groups = {}
+    order = []
+    for entry in entries:
+        key = entry.get("assessor_id") or 0
+        if key not in groups:
+            groups[key] = {
+                "assessor_id": key,
+                "who": entry["who"],
+                "user": entry["record"].assessed_by,
+                "entries": [],
+                "latest": entry["when"],
+                "count": 0,
+                "regression_count": 0,
+            }
+            order.append(key)
+        g = groups[key]
+        g["count"] += 1
+        if entry["is_regression"]:
+            g["regression_count"] += 1
+        if per_person is None or len(g["entries"]) < per_person:
+            g["entries"].append(entry)
+        if entry["when"] and (not g["latest"] or entry["when"] > g["latest"]):
+            g["latest"] = entry["when"]
+
+    rows = [groups[k] for k in order]
+    for g in rows:
+        g["more_count"] = max(0, g["count"] - len(g["entries"]))
+    rows.sort(key=lambda g: g["latest"] or timezone.now(), reverse=True)
+    return rows
+
+
+def group_mark_changes_by_day(entries):
+    """Group entries into day rows for the full list page."""
+    today = timezone.localdate()
+    days = {}
+    for entry in entries:
+        r = entry["record"]
+        day = timezone.localtime(r.created_at).date() if r.created_at else r.assessed_date
+        days.setdefault(day, []).append(entry)
+
+    day_rows = []
+    for day in sorted(days.keys(), reverse=True):
+        if day == today:
+            label = "Today"
+        elif day == today - timezone.timedelta(days=1):
+            label = "Yesterday"
+        else:
+            label = f"{day.strftime('%A')} {day.day} {day.strftime('%b')}"
+        day_rows.append({
+            "date": day,
+            "label": label,
+            "is_today": day == today,
+            "entries": days[day],
+            "count": len(days[day]),
+        })
+    return day_rows
+
+
+def mark_change_filter_options(user, *, days=14):
+    """Cheap distinct assessor / subject options for the filter bar."""
+    from assessments.models import AssessmentRecord
+    from students.models import Student
+
+    student_q, statement_q = _lead_scope_filters(user)
+    student_ids = list(
+        Student.objects.filter(student_q).values_list("pk", flat=True)[:5000]
+    )
+    if not student_ids:
+        return [], []
+
+    cutoff = timezone.now() - timezone.timedelta(days=days)
+    qs = AssessmentRecord.objects.filter(
+        student_id__in=student_ids,
+        created_at__gte=cutoff,
+    )
+    if statement_q is not None:
+        qs = qs.filter(statement_q)
+
+    assessors = list(
+        qs.exclude(assessed_by__isnull=True)
+        .values(
+            "assessed_by_id",
+            "assessed_by__first_name",
+            "assessed_by__last_name",
+            "assessed_by__username",
+        )
+        .distinct()
+        .order_by("assessed_by__last_name", "assessed_by__first_name")
+    )
+    subjects = list(
+        qs.values("statement__area__subject_id", "statement__area__subject__name")
+        .distinct()
+        .order_by("statement__area__subject__name")[:40]
+    )
+    assessor_opts = [
+        {
+            "id": a["assessed_by_id"],
+            "name": (
+                f"{a['assessed_by__first_name']} {a['assessed_by__last_name']}".strip()
+                or a["assessed_by__username"]
+            ),
+        }
+        for a in assessors
+    ]
+    subject_opts = [
+        {
+            "id": s["statement__area__subject_id"],
+            "name": s["statement__area__subject__name"],
+        }
+        for s in subjects
+        if s["statement__area__subject_id"]
+    ]
+    return assessor_opts, subject_opts
+
+
+def mark_change_staff_summaries(user, *, days=7, subject_id=None):
+    """Every assessor who recorded in the period, with totals — not entry-capped."""
+    from django.db.models import Count, Max
+
+    from assessments.models import AssessmentRecord
+    from students.models import Student
+
+    role = get_role_group(user)
+    if role not in {"slt", "pathway_lead", "lead"}:
+        return []
+
+    student_q, statement_q = _lead_scope_filters(user)
+    student_ids = list(Student.objects.filter(student_q).values_list("pk", flat=True))
+    if not student_ids:
+        return []
+
+    cutoff = timezone.now() - timezone.timedelta(days=days)
+    qs = AssessmentRecord.objects.filter(
+        student_id__in=student_ids,
+        created_at__gte=cutoff,
+        assessed_by__isnull=False,
+    )
+    if statement_q is not None:
+        qs = qs.filter(statement_q)
+    if subject_id:
+        qs = qs.filter(statement__area__subject_id=subject_id)
+
+    rows = (
+        qs.values(
+            "assessed_by_id",
+            "assessed_by__first_name",
+            "assessed_by__last_name",
+            "assessed_by__username",
+        )
+        .annotate(count=Count("id"), latest=Max("created_at"))
+        .order_by("-latest")
+    )
+    summaries = []
+    for r in rows:
+        name = (
+            f"{r['assessed_by__first_name']} {r['assessed_by__last_name']}".strip()
+            or r["assessed_by__username"]
+            or "Unknown"
+        )
+        summaries.append({
+            "assessor_id": r["assessed_by_id"],
+            "who": name,
+            "count": r["count"],
+            "latest": r["latest"],
+        })
+    return summaries
+
+
+def _fetch_mark_changes(request, ctx):
+    """Glanceable staff list: who recorded recently (no per-person expand)."""
+    summaries = mark_change_staff_summaries(request.user, days=7)
+    limit = 12
+    return {
+        "mark_change_groups": summaries[:limit],
+        "mark_changes_has_more": len(summaries) > limit,
+        "mark_changes_staff_total": len(summaries),
+    }
+
+
+def _fetch_regressions(request, ctx):
+    """Students whose latest mark is lower than the previous one."""
+    from django.db.models import Q
+
+    from assessments.models import AssessmentRecord
+    from students.models import Student
+
+    role = get_role_group(request.user)
+    if role not in {"slt", "pathway_lead", "lead"}:
+        return {"regressions": [], "regressions_total": 0}
+
+    student_q, statement_q = _lead_scope_filters(request.user)
+    student_ids = list(Student.objects.filter(student_q).values_list("pk", flat=True))
+    if not student_ids:
+        return {"regressions": [], "regressions_total": 0}
+
+    cutoff = timezone.now() - timezone.timedelta(days=30)
+    qs = (
+        AssessmentRecord.objects.filter(
+            student_id__in=student_ids,
+            created_at__gte=cutoff,
+        )
+        .select_related(
+            "student",
+            "student__class_group",
+            "assessed_by",
+            "statement__area__subject",
+        )
+        .order_by("-created_at", "-pk")
+    )
+    if statement_q is not None:
+        qs = qs.filter(statement_q)
+
+    records = list(qs[:200])
+    if not records:
+        return {"regressions": [], "regressions_total": 0}
+
+    pair_q = Q()
+    for student_id, statement_id in {(r.student_id, r.statement_id) for r in records}:
+        pair_q |= Q(student_id=student_id, statement_id=statement_id)
+    from assessments.models import previous_status_map
+
+    prev_map = previous_status_map(pair_q)
+
+    regressions = []
+    seen_students = set()
+    for r in records:
+        prev = prev_map.get(r.pk)
+        if not prev or STATUS_RANK.get(r.status, 0) >= STATUS_RANK.get(prev, 0):
+            continue
+        if r.student_id in seen_students:
+            continue
+        seen_students.add(r.student_id)
+        regressions.append({
+            "record": r,
+            "prev_status": prev,
+            "who": (
+                r.assessed_by.get_full_name() or r.assessed_by.username
+                if r.assessed_by
+                else "—"
+            ),
+            "subject": r.statement.area.subject.name if r.statement and r.statement.area else "—",
+            "statement": (
+                r.statement.statement_text if r.statement else "—"
+            ),
+            "when": r.created_at,
+        })
+        if len(regressions) >= 15:
+            break
+
+    return {
+        "regressions": regressions,
+        "regressions_total": len(regressions),
+    }
+
+
 # ── Data-fetching helpers ───────────────────────────────────────────
 
 def _fetch_class_overview(request, ctx):
@@ -199,32 +644,221 @@ def _fetch_upcoming_reviews(request, ctx):
 
 
 def _fetch_assessment_gaps(request, ctx):
-    """Students with fewest assessment records this term."""
+    """Drillable gap analysis for class teachers, leads, and SLT.
+
+    Root donut = latest-mark status mix in scope.
+    Drill: status → subject → stuck statements → students.
+    """
+    from collections import defaultdict
+    from django.urls import reverse
+    from students.models import Student
     from assessments.models import AssessmentRecord
-    from core.models import Term
 
-    students = ctx.get("students", [])
-    term = Term.get_current()
+    role = get_role_group(request.user)
+    active_class = ctx.get("active_class")
+    statement_q = None
+    analysis_url = reverse("assessments:school_progress") + "?gap_mode=status#school-gap-analysis"
+    scope_label = "Your remit"
 
-    gaps = []
-    if students and term:
-        student_ids = [s.pk for s in students]
-        counts = dict(
-            AssessmentRecord.objects.filter(
-                student_id__in=student_ids,
-                assessed_date__gte=term.start_date,
-                assessed_date__lte=term.end_date,
-            )
-            .values_list("student_id")
-            .annotate(n=Count("id"))
-            .order_by()
+    if role in ("slt", "lead", "pathway_lead"):
+        student_q, statement_q = _lead_scope_filters(request.user)
+        students = list(
+            Student.objects.filter(student_q)
+            .order_by("last_name", "first_name")[:400]
         )
-        gaps = sorted(
-            [(s, counts.get(s.pk, 0)) for s in students],
-            key=lambda x: x[1],
-        )[:5]
+        analysis_url = _gap_full_analysis_url(request.user)
+        if role == "slt":
+            scope_label = "Whole school"
+        elif role == "pathway_lead":
+            scope_label = "Your pathway"
+        else:
+            scope_label = "Your subjects"
+    elif active_class:
+        students = list(ctx.get("students") or [])
+        scope_label = active_class.name
+        analysis_url = reverse("assessments:class_analysis", args=[active_class.pk])
+    else:
+        return {
+            "gap_analysis": {
+                "enabled": False,
+                "scope_label": "",
+                "analysis_url": "",
+                "overall": {"NYA": 0, "EME": 0, "DEV": 0, "SEC": 0, "total": 0},
+                "drill": {"enabled": False, "statuses": {}},
+                "top_statements": [],
+            }
+        }
 
-    return {"assessment_gaps": gaps}
+    student_ids = [s.pk for s in students]
+    student_by_id = {s.pk: s for s in students}
+    empty = {
+        "gap_analysis": {
+            "enabled": False,
+            "scope_label": scope_label,
+            "analysis_url": analysis_url,
+            "overall": {"NYA": 0, "EME": 0, "DEV": 0, "SEC": 0, "total": 0},
+            "drill": {"enabled": False, "statuses": {}},
+            "top_statements": [],
+        }
+    }
+    if not student_ids:
+        return empty
+
+    rec_qs = (
+        AssessmentRecord.objects.filter(student_id__in=student_ids)
+        .order_by("-assessed_date", "-id")
+        .values(
+            "student_id",
+            "statement_id",
+            "status",
+            "statement__statement_text",
+            "statement__area__subject_id",
+            "statement__area__subject__name",
+        )
+    )
+    if statement_q is not None:
+        rec_qs = rec_qs.filter(statement_q)
+
+    # Latest mark per student+statement
+    latest = {}
+    stmt_meta = {}
+    for r in rec_qs.iterator(chunk_size=2500):
+        key = (r["student_id"], r["statement_id"])
+        if key in latest:
+            continue
+        latest[key] = r["status"]
+        sid = r["statement_id"]
+        if sid not in stmt_meta:
+            stmt_meta[sid] = {
+                "id": sid,
+                "text": r["statement__statement_text"],
+                "subject_id": r["statement__area__subject_id"],
+                "subject": r["statement__area__subject__name"],
+            }
+
+    if not latest:
+        return empty
+
+    overall = {"NYA": 0, "EME": 0, "DEV": 0, "SEC": 0}
+    # status → subject_id → stmt_id → [student_id]
+    tree = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    # How many students in scope have any latest mark on each statement
+    stmt_assessed = defaultdict(int)
+    for (stu_id, stmt_id), status in latest.items():
+        if status not in overall:
+            continue
+        overall[status] += 1
+        stmt_assessed[stmt_id] += 1
+        meta = stmt_meta.get(stmt_id)
+        if not meta:
+            continue
+        tree[status][meta["subject_id"]][stmt_id].append(stu_id)
+
+    overall["total"] = sum(overall.values())
+    cohort_size = len(student_ids)
+    STATUS_DRILL = [
+        ("NYA", "Not Assessed", "#6c757d"),
+        ("EME", "Emerging", "#dc3545"),
+        ("DEV", "Developing", "#fd7e14"),
+        ("SEC", "Secure", "#198754"),
+    ]
+
+    def _student_rows(stu_ids, subject_id):
+        rows = []
+        for sid in sorted(
+            set(stu_ids),
+            key=lambda i: (
+                student_by_id[i].last_name if i in student_by_id else "",
+                student_by_id[i].first_name if i in student_by_id else "",
+            ),
+        ):
+            stu = student_by_id.get(sid)
+            if not stu:
+                continue
+            assess_url = ""
+            if subject_id:
+                assess_url = reverse(
+                    "assessments:assess_student", args=[sid, subject_id]
+                )
+            rows.append({
+                "id": sid,
+                "name": stu.full_name,
+                "url": reverse("students:progress", args=[sid]),
+                "assess_url": assess_url,
+            })
+        return rows
+
+    drill_statuses = {}
+    top_statements = []  # across EME then DEV, for the peek list
+
+    for code, label, colour in STATUS_DRILL:
+        subjects_map = tree.get(code) or {}
+        if not subjects_map:
+            continue
+        groups = []
+        for subject_id, stmts_map in subjects_map.items():
+            first_meta = stmt_meta[next(iter(stmts_map))]
+            statements_out = []
+            subject_student_ids = set()
+            for stmt_id, stu_ids in stmts_map.items():
+                meta = stmt_meta[stmt_id]
+                subject_student_ids.update(stu_ids)
+                statements_out.append({
+                    "id": stmt_id,
+                    "text": meta["text"],
+                    "count": len(set(stu_ids)),
+                    # Students in this status vs students assessed on this statement
+                    "total": stmt_assessed.get(stmt_id, len(set(stu_ids))),
+                    "cohort": cohort_size,
+                    "students": _student_rows(stu_ids, subject_id),
+                })
+            statements_out.sort(key=lambda s: (-s["count"], s["text"]))
+            # Cap depth for widget performance/clarity
+            statements_out = statements_out[:10]
+            mark_count = sum(len(v) for v in stmts_map.values())
+            groups.append({
+                "id": subject_id,
+                "name": first_meta["subject"],
+                "count": mark_count,
+                "student_count": len(subject_student_ids),
+                "statements": statements_out,
+            })
+            if code in ("EME", "DEV", "NYA"):
+                for st in statements_out:
+                    top_statements.append({
+                        "id": st["id"],
+                        "text": st["text"],
+                        "count": st["count"],
+                        "subject": first_meta["subject"],
+                        "status": label,
+                        "status_code": code,
+                        "color": colour,
+                    })
+        groups.sort(key=lambda g: -g["count"])
+        drill_statuses[label] = {
+            "code": code,
+            "color": colour,
+            "groups": groups,
+        }
+
+    top_statements.sort(key=lambda s: (-s["count"], s["text"]))
+    top_statements = top_statements[:8]
+
+    return {
+        "gap_analysis": {
+            "enabled": True,
+            "scope_label": scope_label,
+            "analysis_url": analysis_url,
+            "overall": overall,
+            "cohort_size": cohort_size,
+            "drill": {
+                "enabled": True,
+                "group_label": "Subject",
+                "statuses": drill_statuses,
+            },
+            "top_statements": top_statements,
+        }
+    }
 
 
 def _fetch_notifications(request, ctx):
@@ -254,7 +888,7 @@ def _fetch_my_class(request, ctx):
     - pathway_lead                       → all classes in their pathway, grouped
     - SLT                                → all 4 pathways, grouped (collapsible)
     """
-    from students.models import ClassGroup, PATHWAY_CHOICES
+    from students.models import ClassGroup, get_pathway_choices
 
     user = request.user
     profile = getattr(user, "staffprofile", None)
@@ -262,7 +896,8 @@ def _fetch_my_class(request, ctx):
     active_class = ctx.get("active_class")
     active_year = _get_active_year(request)
 
-    pathway_label_map = dict(PATHWAY_CHOICES)
+    pathway_choices = get_pathway_choices(enabled_only=False)
+    pathway_label_map = dict(pathway_choices)
 
     if active_class:
         return {
@@ -271,7 +906,7 @@ def _fetch_my_class(request, ctx):
         }
 
     if role_group == "slt":
-        pathways_to_show = [code for code, _ in PATHWAY_CHOICES]
+        pathways_to_show = [code for code, _ in pathway_choices]
     elif role_group == "pathway_lead" and profile and profile.lead_pathway:
         pathways_to_show = [profile.lead_pathway]
     else:
@@ -825,7 +1460,7 @@ WIDGET_REGISTRY = [
         "max_size": "sm",
         "fetch": _fetch_covering,
         "category": "people",
-        "roles": ["teacher", "lead"],
+        "roles": ["teacher", "lead", "pathway_lead", "slt"],
     },
     {
         "id": "upcoming_reviews",
@@ -843,17 +1478,45 @@ WIDGET_REGISTRY = [
     },
     {
         "id": "assessment_gaps",
-        "title": "Assessment Gaps",
-        "icon": "bi-exclamation-triangle",
-        "description": "Students with fewest assessments this term.",
+        "title": "Gap Analysis",
+        "icon": "bi-pie-chart",
+        "description": "Drillable mark gaps by status, subject, and statement.",
         "template": "core/widgets/assessment_gaps.html",
-        "default": False,
+        "default": True,
+        "size": "md",
+        "min_size": "sm",
+        "max_size": "lg",
+        "fetch": _fetch_assessment_gaps,
+        "category": "targets",
+        "roles": ["teacher", "lead", "pathway_lead", "slt"],
+    },
+    {
+        "id": "mark_changes",
+        "title": "Latest Mark Changes",
+        "icon": "bi-pencil-square",
+        "description": "Recent assessment marks across your remit, with who recorded them.",
+        "template": "core/widgets/mark_changes.html",
+        "default": True,
+        "size": "md",
+        "min_size": "sm",
+        "max_size": "lg",
+        "fetch": _fetch_mark_changes,
+        "category": "activity",
+        "roles": ["slt", "pathway_lead", "lead"],
+    },
+    {
+        "id": "regressions",
+        "title": "Regressions",
+        "icon": "bi-graph-down-arrow",
+        "description": "Students whose latest mark is lower than the previous one.",
+        "template": "core/widgets/regressions.html",
+        "default": True,
         "size": "sm",
         "min_size": "sm",
         "max_size": "md",
-        "fetch": _fetch_assessment_gaps,
+        "fetch": _fetch_regressions,
         "category": "targets",
-        "roles": ["teacher", "lead", "slt"],
+        "roles": ["slt", "pathway_lead", "lead"],
     },
     {
         "id": "notifications_widget",
@@ -900,15 +1563,26 @@ _TEACHER_DEFAULTS = {
     "covering": True,
     "upcoming_reviews": True,
     "assessment_gaps": True,
+    "mark_changes": False,
+    "regressions": False,
     "notifications_widget": False,
 }
 
 _ROLE_DEFAULTS = {
     "teacher": _TEACHER_DEFAULTS,
-    # Subject Lead = teacher + My Subjects
-    "lead": {**_TEACHER_DEFAULTS, "my_subjects": True},
-    # Pathway Lead = teacher (extras already covered: recent_activity, assessment_gaps)
-    "pathway_lead": {**_TEACHER_DEFAULTS},
+    # Subject Lead = teacher + My Subjects + lead oversight widgets
+    "lead": {
+        **_TEACHER_DEFAULTS,
+        "my_subjects": True,
+        "mark_changes": True,
+        "regressions": True,
+    },
+    # Pathway Lead = teacher + pathway oversight widgets
+    "pathway_lead": {
+        **_TEACHER_DEFAULTS,
+        "mark_changes": True,
+        "regressions": True,
+    },
     # SLT = whole-school summary only; no per-class noise
     "slt": {
         "school_overview": False,
@@ -923,9 +1597,11 @@ _ROLE_DEFAULTS = {
         "recent_activity": False,
         "ehcp_overview": False,
         "evidence_stats": False,
-        "covering": False,
+        "covering": True,
         "upcoming_reviews": False,
         "assessment_gaps": True,
+        "mark_changes": True,
+        "regressions": True,
         "notifications_widget": False,
     },
 }
@@ -936,6 +1612,8 @@ def get_role_default_layout(role_group):
     defaults = _ROLE_DEFAULTS.get(role_group, _ROLE_DEFAULTS["teacher"])
     layout = []
     for w in WIDGET_REGISTRY:
+        if not role_can_access_widget(role_group, w):
+            continue
         visible = defaults.get(w["id"], w["default"])
         layout.append({
             "widget_id": w["id"],
@@ -967,14 +1645,18 @@ def get_user_layout(user):
     role_defaults = _ROLE_DEFAULTS.get(role_group, _ROLE_DEFAULTS["teacher"])
     for w in WIDGET_REGISTRY:
         if w["id"] not in existing_ids:
+            if not role_can_access_widget(role_group, w):
+                continue
             visible = role_defaults.get(w["id"], w["default"])
             layout.append({"widget_id": w["id"], "visible": visible, "size": w["size"]})
 
-    # Remove widgets that no longer exist in registry, back-fill missing size
+    # Remove widgets that no longer exist / aren't allowed for this role
     clean = []
     for item in layout:
         wid = item["widget_id"]
         if wid not in WIDGET_MAP:
+            continue
+        if not role_can_access_widget(role_group, WIDGET_MAP[wid]):
             continue
         if "size" not in item:
             item["size"] = WIDGET_MAP[wid]["size"]

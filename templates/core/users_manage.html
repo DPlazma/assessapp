@@ -46,7 +46,7 @@
                     <th>Name</th>
                     <th>Username</th>
                     <th style="width: 13em;">Role</th>
-                    <th style="width: 11em;">Lead pathway</th>
+                    <th style="width: 11em;">Lead {{ grouping_label|default:"pathway"|lower }}</th>
                     <th style="width: 8em;">Arbor ID</th>
                     <th class="text-end">Classes</th>
                     <th class="text-center" style="width: 6em;">Active</th>
@@ -131,7 +131,7 @@
         <li><strong>Role</strong> controls dashboard widgets and access to SLT-only pages
             (Setup, Arbor, Subjects, Users, etc.). Set someone to <em>Senior Leadership Team</em>
             to grant full SLT access.</li>
-        <li><strong>Lead pathway</strong> only applies when the role is <em>Pathway Lead</em>.</li>
+        <li><strong>Lead {{ grouping_label|default:"pathway"|lower }}</strong> only applies when the role is <em>{{ grouping_label|default:"Pathway" }} Lead</em>.</li>
         <li><strong>Arbor ID</strong> links a local user to their Arbor staff record so SSO logins
             can adopt the same identity (Entra <code>employeeId</code> e.g. <code>Stf_520</code> matches Arbor ID <code>520</code>).
             Most users were filled in automatically by the Arbor sync.</li>

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Report Templates — AssessApp{% endblock %}
+
+{% block content %}
+{% include "writer/_author_nav.html" with can_manage_templates=True %}
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <h4 class="mb-0"><i class="bi bi-layout-text-window-reverse me-2"></i>Report templates</h4>
+    <a href="{% url 'writer:template_new' %}" class="btn btn-primary btn-sm">
+        <i class="bi bi-plus-lg me-1"></i>New template
+    </a>
+</div>
+
+{% if templates %}
+<div class="table-responsive">
+    <table class="table table-hover align-middle">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Pathway</th>
+                <th>Active</th>
+                <th>Updated</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for t in templates %}
+            <tr>
+                <td>
+                    <a href="{% url 'writer:template_edit' t.pk %}">{{ t.name }}</a>
+                    {% if t.description %}<div class="small text-muted">{{ t.description|truncatechars:80 }}</div>{% endif %}
+                </td>
+                <td>{% if t.pathway %}{{ t.get_pathway_display }}{% else %}All{% endif %}</td>
+                <td>{% if t.is_active %}<span class="badge text-bg-success">Yes</span>{% else %}<span class="badge text-bg-secondary">No</span>{% endif %}</td>
+                <td class="small text-muted">{{ t.updated_at|date:"d M Y" }}</td>
+                <td class="text-end">
+                    <a href="{% url 'writer:template_edit' t.pk %}" class="btn btn-sm btn-outline-primary">Edit</a>
+                    <form method="post" action="{% url 'writer:template_duplicate' t.pk %}" class="d-inline">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">Duplicate</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="text-center text-muted py-5">
+    <p class="mb-3">No templates yet. Create one per pathway (or a shared school template).</p>
+    <a href="{% url 'writer:template_new' %}" class="btn btn-primary">Create template</a>
+</div>
+{% endif %}
+{% endblock %}

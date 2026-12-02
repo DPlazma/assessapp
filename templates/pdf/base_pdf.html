@@ -8,7 +8,7 @@
             size: A4{% block page_orientation %}{% endblock %};
             margin: 15mm;
             @bottom-center {
-                content: "West Gate School — AssessApp";
+                content: "{{ school_name|default:'AssessApp' }} — AssessApp";
                 font-size: 8pt;
                 color: #999;
             }

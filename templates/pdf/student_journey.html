@@ -14,7 +14,7 @@
     </p>
 </div>
 
-<p class="meta">Generated {{ today|date:"d-m-Y" }} — West Gate School AssessApp</p>
+<p class="meta">Generated {{ today|date:"d-m-Y" }} — {{ school_name|default:"AssessApp" }}</p>
 
 <!-- Overall Summary -->
 {% if overall_total > 0 %}

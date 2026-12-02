@@ -54,5 +54,7 @@ staticfiles/
 050526.xlsx
 *.xlsx
 
+# Per-MAT instance env stubs (may contain secrets once filled)
+instances/
 
 _probe_*.py

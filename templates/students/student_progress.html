@@ -4,6 +4,68 @@
 
 {% block content %}
 {% include "students/_student_nav.html" with active_tab="progress" %}
+<script>
+function stmtTracker() {
+    return {
+        filterDates: [],
+        selected: {},
+        applied: {},
+        openTopics: {},
+        toggleDate(d) {
+            const i = this.filterDates.indexOf(d);
+            if (i >= 0) this.filterDates.splice(i, 1);
+            else this.filterDates.push(d);
+        },
+        dateActive(d) { return this.filterDates.indexOf(d) >= 0; },
+        toggleStmt(id, ev) {
+            if (ev) ev.stopPropagation();
+            if (this.selected[id]) delete this.selected[id];
+            else this.selected[id] = true;
+            this.selected = Object.assign({}, this.selected);
+        },
+        applyFilter() {
+            this.applied = Object.assign({}, this.selected);
+        },
+        resetFilter() {
+            this.selected = {};
+            this.applied = {};
+            this.filterDates = [];
+        },
+        get selectedCount() { return Object.keys(this.selected).length; },
+        get appliedCount() { return Object.keys(this.applied).length; },
+        get focusOn() { return this.appliedCount > 0; },
+        get canApply() { return this.selectedCount > 0; },
+        get canReset() {
+            return this.selectedCount > 0 || this.appliedCount > 0 || this.filterDates.length > 0;
+        },
+        matchesDates(attr) {
+            if (!this.filterDates.length) return true;
+            const dates = (attr || '').split(',').filter(Boolean);
+            return this.filterDates.some(function (d) { return dates.indexOf(d) >= 0; });
+        },
+        topicVisible(markDates, stmtIds) {
+            if (!this.matchesDates(markDates)) return false;
+            if (!this.focusOn) return true;
+            const ids = (stmtIds || '').split(',').filter(Boolean);
+            return ids.some((id) => this.applied[id]);
+        },
+        stmtVisible(id, markDates, topicKey) {
+            if (!this.matchesDates(markDates)) return false;
+            if (this.focusOn) return !!this.applied[id];
+            return !!(this.filterDates.length || this.openTopics[topicKey]);
+        },
+        subjVisible(markDates, stmtIds) {
+            if (!this.matchesDates(markDates)) return false;
+            if (!this.focusOn) return true;
+            const ids = (stmtIds || '').split(',').filter(Boolean);
+            return ids.some((id) => this.applied[id]);
+        },
+        topicOpen(topicKey) {
+            return !!(this.focusOn || this.filterDates.length || this.openTopics[topicKey]);
+        },
+    };
+}
+</script>
 <style>
     .progress-timeline { position: relative; padding-left: 2rem; }
     .progress-timeline::before {
@@ -22,6 +84,20 @@
     .grid-cell { min-width: 100px; }
     .grid-cell .change-arrow { font-size: 0.65rem; vertical-align: middle; }
     .carried-status { opacity: 0.30; }
+    button.date-filter-btn {
+        border: 0; background: transparent; padding: 0.15rem 0.35rem;
+        border-radius: 0.35rem; font: inherit; font-weight: 700; color: inherit;
+        cursor: pointer; line-height: 1.2;
+    }
+    button.date-filter-btn:hover { background: #e9ecef; }
+    button.date-filter-btn.active {
+        background: #0d6efd; color: #fff;
+    }
+    button.date-filter-btn.active:hover { background: #0b5ed7; color: #fff; }
+    tr.stmt-focused { background: #fff8e6; }
+    tr.stmt-focused td:first-child { background: #fff8e6 !important; }
+    .stmt-check { cursor: pointer; accent-color: #0d6efd; }
+    [x-cloak] { display: none !important; }
     /* AI button loading state */
     .ai-gen-btn[disabled] {
         opacity: 0.5;
@@ -135,52 +211,116 @@
 
 {# ── Statement Progress Tracker (keyed by statement, under the charts) ── #}
 {% if tracker_grid %}
-<div class="card mb-4 shadow-sm">
-    <div class="card-header bg-light d-flex align-items-center flex-wrap">
+<div class="card mb-4 shadow-sm" x-data="stmtTracker()">
+    <div class="card-header bg-light d-flex align-items-center flex-wrap gap-2">
         <h6 class="mb-0"><i class="bi bi-clock-history me-2"></i>Statement Progress Tracker</h6>
-        <span class="text-muted small ms-2">— how each statement has changed
+        <span class="text-muted small">— how each statement has changed
             {% if focus_area %}in {{ focus_area.name }}{% elif focus_subject %}in {{ focus_subject.name }}{% endif %}</span>
+        <span class="ms-auto d-flex align-items-center gap-2 flex-wrap" x-cloak>
+            <span class="small text-muted" x-show="focusOn">
+                Showing <span x-text="appliedCount"></span> statement<span x-show="appliedCount !== 1">s</span>
+            </span>
+            <span class="small text-muted" x-show="!focusOn && selectedCount">
+                <span x-text="selectedCount"></span> selected
+            </span>
+            <button type="button" class="btn btn-primary btn-sm"
+                    x-show="canApply" @click="applyFilter()"
+                    :disabled="!canApply">Apply filter</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm"
+                    x-show="canReset" @click="resetFilter()">Reset</button>
+        </span>
     </div>
     <div class="card-body p-0">
+        <p class="px-3 pt-2 mb-0 small text-muted">Tick statements, then Apply filter. Click dates to multi-select. Click a topic to expand.</p>
         {% for subj in tracker_grid %}
-        <h6 class="px-3 pt-3 pb-1 mb-0 text-primary">{{ subj.subject }}</h6>
-        <div class="table-responsive">
-            <table class="table table-sm table-hover align-middle mb-0">
-                <thead class="table-light">
-                    <tr>
-                        <th class="small fw-bold" style="min-width: 220px; position: sticky; left: 0; background: #f8f9fa; z-index: 1;">Statement</th>
-                        {% for d in tracker_dates %}
-                        <th class="text-center small fw-bold grid-cell">{{ d|date:"d-m" }}</th>
-                        {% endfor %}
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for stmt in subj.statements %}
-                    <tr>
-                        <td class="small" style="position: sticky; left: 0; background: #fff; z-index: 1;">{{ stmt.text }}</td>
-                        {% for cell in stmt.cells %}
-                        <td class="text-center grid-cell">
-                            {% if cell.has_data %}
-                                {% if cell.change == "improved" %}
-                                    <i class="bi bi-arrow-up-circle-fill text-success change-arrow me-1"></i>
-                                {% elif cell.change == "regressed" %}
-                                    <i class="bi bi-arrow-down-circle-fill text-danger change-arrow me-1"></i>
-                                {% endif %}
-                                <span class="badge status-{{ cell.status }}">{{ cell.display }}</span>
-                            {% elif cell.carried %}
-                                <span class="badge status-{{ cell.carried }} carried-status">{{ cell.carried }}</span>
-                            {% else %}
-                                <span class="text-muted small">—</span>
+        <div data-mark-dates="{{ subj.mark_dates|join:',' }}"
+             data-stmt-ids="{{ subj.stmt_ids|join:',' }}"
+             x-show="subjVisible($el.getAttribute('data-mark-dates'), $el.getAttribute('data-stmt-ids'))">
+            <h6 class="px-3 pt-3 pb-1 mb-0 text-primary">{{ subj.subject }}</h6>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th class="small fw-bold" style="min-width: 220px; position: sticky; left: 0; background: #f8f9fa; z-index: 1;">Statement</th>
+                            {% if tracker_has_baseline %}
+                            <th class="text-center small fw-bold grid-cell text-muted" title="{{ tracker_baseline_label }}">
+                                Prior<br><span class="fw-normal" style="font-size:0.7rem;">start</span>
+                            </th>
                             {% endif %}
-                        </td>
+                            {% for d in tracker_dates %}
+                            <th class="text-center small fw-bold grid-cell">
+                                <button type="button"
+                                        class="date-filter-btn"
+                                        :class="{ active: dateActive('{{ d|date:"Y-m-d" }}') }"
+                                        @click="toggleDate('{{ d|date:"Y-m-d" }}')"
+                                        title="Toggle filter for {{ d|date:'d-m-Y' }}">
+                                    {{ d|date:"d-m" }}
+                                </button>
+                            </th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for topic in subj.topics %}
+                        <tr class="tracker-topic-row"
+                            role="button"
+                            style="cursor: pointer;"
+                            data-mark-dates="{{ topic.mark_dates|join:',' }}"
+                            data-stmt-ids="{{ topic.stmt_ids|join:',' }}"
+                            x-show="topicVisible($el.getAttribute('data-mark-dates'), $el.getAttribute('data-stmt-ids'))"
+                            @click="openTopics['{{ forloop.parentloop.counter }}-{{ forloop.counter }}'] = !openTopics['{{ forloop.parentloop.counter }}-{{ forloop.counter }}']">
+                            <td colspan="99" class="small fw-semibold bg-light border-top"
+                                style="position: sticky; left: 0; z-index: 1;">
+                                <i class="bi me-1 text-muted"
+                                   :class="topicOpen('{{ forloop.parentloop.counter }}-{{ forloop.counter }}') ? 'bi-chevron-down' : 'bi-chevron-right'"></i>
+                                <i class="bi bi-folder2 me-1 text-muted"></i>{{ topic.name }}
+                                <span class="text-muted fw-normal ms-1">({{ topic.statements|length }})</span>
+                            </td>
+                        </tr>
+                        {% for stmt in topic.statements %}
+                        <tr data-mark-dates="{{ stmt.mark_dates|join:',' }}"
+                            :class="{ 'stmt-focused': selected['{{ stmt.id }}'] }"
+                            x-show="stmtVisible('{{ stmt.id }}', $el.getAttribute('data-mark-dates'), '{{ forloop.parentloop.parentloop.counter }}-{{ forloop.parentloop.counter }}')"
+                            x-cloak>
+                            <td class="small" style="position: sticky; left: 0; background: #fff; z-index: 1;">
+                                <label class="d-flex align-items-start gap-2 mb-0" @click.stop>
+                                    <input type="checkbox" class="stmt-check mt-1 flex-shrink-0"
+                                           :checked="!!selected['{{ stmt.id }}']"
+                                           @change="toggleStmt('{{ stmt.id }}')">
+                                    <span>{{ stmt.text }}</span>
+                                </label>
+                            </td>
+                            {% for cell in stmt.cells %}
+                            <td class="text-center grid-cell{% if cell.is_baseline %} bg-light{% endif %}">
+                                {% if cell.has_data %}
+                                    {% if cell.change == "improved" %}
+                                        <i class="bi bi-arrow-up-circle-fill text-success change-arrow me-1"></i>
+                                    {% elif cell.change == "regressed" %}
+                                        <i class="bi bi-arrow-down-circle-fill text-danger change-arrow me-1"></i>
+                                    {% endif %}
+                                    <span class="badge status-{{ cell.status }}{% if cell.is_baseline %} opacity-75{% endif %}">{{ cell.display }}</span>
+                                    {% if cell.is_baseline and cell.date %}
+                                    <div class="text-muted" style="font-size:0.65rem;">{{ cell.date|date:"d-m-y" }}</div>
+                                    {% endif %}
+                                {% elif cell.carried %}
+                                    <span class="badge status-{{ cell.carried }} carried-status">{{ cell.carried }}</span>
+                                {% else %}
+                                    <span class="text-muted small">—</span>
+                                {% endif %}
+                            </td>
+                            {% endfor %}
+                        </tr>
                         {% endfor %}
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
         </div>
         {% endfor %}
         <div class="d-flex gap-3 p-3 flex-wrap small text-muted border-top">
+            {% if tracker_has_baseline %}
+            <span><strong>Prior</strong> = last mark before this period (e.g. end of previous year)</span>
+            {% endif %}
             <span><i class="bi bi-arrow-up-circle-fill text-success me-1"></i>Improved</span>
             <span><i class="bi bi-arrow-down-circle-fill text-danger me-1"></i>Regressed</span>
             <span class="badge status-NYA">NYA</span>
@@ -366,13 +506,31 @@
 </div>
 
 {# ── Statement Progress Tracker ("Version History") ─────────────── #}
-<div class="d-flex align-items-center mb-3">
+<div x-data="stmtTracker()">
+<div class="d-flex align-items-center mb-3 flex-wrap gap-2">
     <h6 class="mb-0"><i class="bi bi-clock-history me-2"></i>Statement Progress Tracker</h6>
-    <span class="text-muted small ms-2">— see how each statement has changed over time</span>
+    <span class="text-muted small">— see how each statement has changed over time</span>
+    <span class="ms-auto d-flex align-items-center gap-2 flex-wrap" x-cloak>
+        <span class="small text-muted" x-show="focusOn">
+            Showing <span x-text="appliedCount"></span> statement<span x-show="appliedCount !== 1">s</span>
+        </span>
+        <span class="small text-muted" x-show="!focusOn && selectedCount">
+            <span x-text="selectedCount"></span> selected
+        </span>
+        <button type="button" class="btn btn-primary btn-sm"
+                x-show="canApply" @click="applyFilter()"
+                :disabled="!canApply">Apply filter</button>
+        <button type="button" class="btn btn-outline-secondary btn-sm"
+                x-show="canReset" @click="resetFilter()">Reset</button>
+    </span>
 </div>
+<p class="small text-muted mb-2">Tick statements, then Apply filter. Click dates to multi-select. Click a topic to expand.</p>
 
 {% for subj in progress_grid %}
-<div class="card mb-3">
+<div class="card mb-3"
+     data-mark-dates="{{ subj.mark_dates|join:',' }}"
+     data-stmt-ids="{{ subj.stmt_ids|join:',' }}"
+     x-show="subjVisible($el.getAttribute('data-mark-dates'), $el.getAttribute('data-stmt-ids'))">
     <div class="card-header bg-white py-2">
         <h6 class="mb-0">{{ subj.subject }}</h6>
     </div>
@@ -381,24 +539,66 @@
             <thead class="table-light">
                 <tr>
                     <th class="small fw-bold" style="min-width: 220px; position: sticky; left: 0; background: #f8f9fa; z-index: 1;">Statement</th>
+                    {% if tracker_has_baseline %}
+                    <th class="text-center small fw-bold grid-cell text-muted" title="{{ tracker_baseline_label }}">
+                        Prior<br><span class="fw-normal" style="font-size:0.7rem;">start</span>
+                    </th>
+                    {% endif %}
                     {% for d in all_dates %}
-                    <th class="text-center small fw-bold grid-cell">{{ d|date:"d-m" }}</th>
+                    <th class="text-center small fw-bold grid-cell">
+                        <button type="button"
+                                class="date-filter-btn"
+                                :class="{ active: dateActive('{{ d|date:"Y-m-d" }}') }"
+                                @click="toggleDate('{{ d|date:"Y-m-d" }}')"
+                                title="Toggle filter for {{ d|date:'d-m-Y' }}">
+                            {{ d|date:"d-m" }}
+                        </button>
+                    </th>
                     {% endfor %}
                 </tr>
             </thead>
             <tbody>
-                {% for stmt in subj.statements %}
-                <tr>
-                    <td class="small" style="position: sticky; left: 0; background: #fff; z-index: 1;">{{ stmt.text }}</td>
+                {% for topic in subj.topics %}
+                <tr class="tracker-topic-row"
+                    role="button"
+                    style="cursor: pointer;"
+                    data-mark-dates="{{ topic.mark_dates|join:',' }}"
+                    data-stmt-ids="{{ topic.stmt_ids|join:',' }}"
+                    x-show="topicVisible($el.getAttribute('data-mark-dates'), $el.getAttribute('data-stmt-ids'))"
+                    @click="openTopics['{{ forloop.parentloop.counter }}-{{ forloop.counter }}'] = !openTopics['{{ forloop.parentloop.counter }}-{{ forloop.counter }}']">
+                    <td colspan="99" class="small fw-semibold bg-light border-top"
+                        style="position: sticky; left: 0; z-index: 1;">
+                        <i class="bi me-1 text-muted"
+                           :class="topicOpen('{{ forloop.parentloop.counter }}-{{ forloop.counter }}') ? 'bi-chevron-down' : 'bi-chevron-right'"></i>
+                        <i class="bi bi-folder2 me-1 text-muted"></i>{{ topic.name }}
+                        <span class="text-muted fw-normal ms-1">({{ topic.statements|length }})</span>
+                    </td>
+                </tr>
+                {% for stmt in topic.statements %}
+                <tr data-mark-dates="{{ stmt.mark_dates|join:',' }}"
+                    :class="{ 'stmt-focused': selected['{{ stmt.id }}'] }"
+                    x-show="stmtVisible('{{ stmt.id }}', $el.getAttribute('data-mark-dates'), '{{ forloop.parentloop.parentloop.counter }}-{{ forloop.parentloop.counter }}')"
+                    x-cloak>
+                    <td class="small" style="position: sticky; left: 0; background: #fff; z-index: 1;">
+                        <label class="d-flex align-items-start gap-2 mb-0" @click.stop>
+                            <input type="checkbox" class="stmt-check mt-1 flex-shrink-0"
+                                   :checked="!!selected['{{ stmt.id }}']"
+                                   @change="toggleStmt('{{ stmt.id }}')">
+                            <span>{{ stmt.text }}</span>
+                        </label>
+                    </td>
                     {% for cell in stmt.cells %}
-                    <td class="text-center grid-cell">
+                    <td class="text-center grid-cell{% if cell.is_baseline %} bg-light{% endif %}">
                         {% if cell.has_data %}
                             {% if cell.change == "improved" %}
                                 <i class="bi bi-arrow-up-circle-fill text-success change-arrow me-1"></i>
                             {% elif cell.change == "regressed" %}
                                 <i class="bi bi-arrow-down-circle-fill text-danger change-arrow me-1"></i>
                             {% endif %}
-                            <span class="badge status-{{ cell.status }}">{{ cell.display }}</span>
+                            <span class="badge status-{{ cell.status }}{% if cell.is_baseline %} opacity-75{% endif %}">{{ cell.display }}</span>
+                            {% if cell.is_baseline and cell.date %}
+                            <div class="text-muted" style="font-size:0.65rem;">{{ cell.date|date:"d-m-y" }}</div>
+                            {% endif %}
                         {% elif cell.carried %}
                             <span class="badge status-{{ cell.carried }} carried-status">{{ cell.carried }}</span>
                         {% else %}
@@ -408,6 +608,7 @@
                     {% endfor %}
                 </tr>
                 {% endfor %}
+                {% endfor %}
             </tbody>
         </table>
     </div>
@@ -415,6 +616,9 @@
 {% endfor %}
 
 <div class="d-flex gap-3 mb-4 flex-wrap small text-muted">
+    {% if tracker_has_baseline %}
+    <span><strong>Prior</strong> = last mark before this period (e.g. end of previous year)</span>
+    {% endif %}
     <span><i class="bi bi-arrow-up-circle-fill text-success me-1"></i>Improved</span>
     <span><i class="bi bi-arrow-down-circle-fill text-danger me-1"></i>Regressed</span>
     <span class="badge status-NYA">NYA</span>
@@ -422,6 +626,7 @@
     <span class="badge status-DEV">Developing</span>
     <span class="badge status-SEC">Secure</span>
     <span><span class="badge bg-secondary carried-status">Faded</span> = carried forward (no new assessment)</span>
+</div>
 </div>
 
 {# ── Activity Timeline ───────────────────────────────────────────── #}
@@ -700,6 +905,7 @@
 {% endblock %}
 
 {% block extra_js %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
 {% if active_view == "assessments" and progress_data %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
 {{ progress_data|json_script:"progress-data" }}

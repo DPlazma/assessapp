@@ -15,8 +15,21 @@
         {% if framework.description %}
         <small class="text-muted">{{ framework.description }}</small>
         {% endif %}
+        <div class="mt-1 small d-flex flex-wrap align-items-center gap-2">
+            {% if framework.is_tick_mode %}
+            <span class="badge text-bg-info">Tick off</span>
+            {% else %}
+            <span class="badge text-bg-secondary">Progress ladder</span>
+            {% endif %}
+            {% for code, label in framework.get_status_choices %}
+            <span class="badge {% if code == 'NYA' %}text-bg-secondary{% elif code == 'EME' %}text-bg-danger{% elif code == 'DEV' %}text-bg-warning{% else %}text-bg-success{% endif %}">{{ label }}</span>
+            {% endfor %}
+        </div>
     </div>
     <div class="d-flex gap-2 flex-wrap">
+        <a href="{% url 'assessments:framework_guide' framework.pk %}" class="btn btn-outline-primary btn-sm">
+            <i class="bi bi-journal-text me-1"></i>Teacher guide
+        </a>
         {% if not is_mapp %}
         <a href="{% url 'assessments:create_area' framework.pk %}" class="btn btn-primary btn-sm">
             <i class="bi bi-plus-lg me-1"></i>Add Area

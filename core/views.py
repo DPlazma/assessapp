@@ -8,7 +8,21 @@ from staff.models import ClassAssignment, ClassCover
 from assessments.models import AssessmentRecord
 from .models import AcademicYear, Term, AISettings, DashboardPreference
 from .decorators import slt_required
-from .widgets import WIDGET_MAP, WIDGET_REGISTRY, SIZE_ORDER, get_user_layout, DEFAULT_LAYOUT, get_role_group, get_role_default_layout, CATEGORY_COLOURS
+from .widgets import (
+    WIDGET_MAP,
+    WIDGET_REGISTRY,
+    SIZE_ORDER,
+    get_user_layout,
+    DEFAULT_LAYOUT,
+    get_role_group,
+    get_role_default_layout,
+    CATEGORY_COLOURS,
+    collect_mark_changes,
+    group_mark_changes_by_day,
+    group_mark_changes_by_assessor,
+    mark_change_filter_options,
+    mark_change_staff_summaries,
+)
 from django.utils import timezone
 import json
 import logging
@@ -16,7 +30,180 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-# ── Academic year selector ─────────────────────────────────────────
+@login_required
+def mark_changes(request):
+    """Full list of recent mark changes for SLT / pathway / subject leads."""
+    from django.core.paginator import Paginator
+
+    role = get_role_group(request.user)
+    if role not in {"slt", "pathway_lead", "lead"} and not request.user.is_superuser:
+        return redirect("core:dashboard")
+
+    try:
+        days = int(request.GET.get("days") or 7)
+    except (TypeError, ValueError):
+        days = 7
+    if days not in {1, 7, 14, 21, 28}:
+        days = 7
+
+    assessor_id = request.GET.get("assessor") or ""
+    subject_id = request.GET.get("subject") or ""
+    regressions_only = request.GET.get("regressions") == "1"
+    group_by = request.GET.get("group") or "staff"
+    if group_by not in {"staff", "day"}:
+        group_by = "staff"
+
+    assessor_pk = int(assessor_id) if assessor_id.isdigit() else None
+    subject_pk = int(subject_id) if subject_id.isdigit() else None
+    page_num = request.GET.get("page") or 1
+
+    assessor_opts, subject_opts = mark_change_filter_options(
+        request.user, days=days
+    )
+
+    STAFF_PER_PAGE = 12
+    ENTRIES_PER_STAFF = 40
+    DAYS_PER_PAGE = 5
+    ENTRIES_PER_PAGE = 40
+
+    page_obj = None
+    grouped = []
+    total = 0
+    shown = 0
+    staff_total = 0
+
+    if group_by == "staff" and not regressions_only:
+        # Complete staff list via aggregation (not capped by entry limit)
+        summaries = mark_change_staff_summaries(
+            request.user, days=days, subject_id=subject_pk
+        )
+        if assessor_pk:
+            summaries = [s for s in summaries if s["assessor_id"] == assessor_pk]
+        staff_total = len(summaries)
+        total = sum(s["count"] for s in summaries)
+
+        if assessor_pk and summaries:
+            # Single staff: paginate their marks
+            entries, _ = collect_mark_changes(
+                request.user,
+                days=days,
+                limit=max(summaries[0]["count"], ENTRIES_PER_STAFF),
+                assessor_id=assessor_pk,
+                subject_id=subject_pk,
+                regressions_only=False,
+                with_prev=True,
+                count_total=False,
+            )
+            paginator = Paginator(entries, ENTRIES_PER_STAFF)
+            page_obj = paginator.get_page(page_num)
+            page_entries = list(page_obj)
+            if page_entries:
+                group = group_mark_changes_by_assessor(page_entries)[0]
+            else:
+                group = {
+                    "assessor_id": summaries[0]["assessor_id"],
+                    "who": summaries[0]["who"],
+                    "user": None,
+                    "entries": [],
+                    "latest": summaries[0]["latest"],
+                    "count": summaries[0]["count"],
+                    "regression_count": 0,
+                    "more_count": 0,
+                }
+            group["count"] = summaries[0]["count"]
+            group["who"] = summaries[0]["who"]
+            group["latest"] = summaries[0]["latest"] or group.get("latest")
+            group["more_count"] = 0
+            grouped = [group]
+            shown = len(page_entries)
+        else:
+            paginator = Paginator(summaries, STAFF_PER_PAGE)
+            page_obj = paginator.get_page(page_num)
+
+            for summary in page_obj:
+                entries, _ = collect_mark_changes(
+                    request.user,
+                    days=days,
+                    limit=ENTRIES_PER_STAFF,
+                    assessor_id=summary["assessor_id"],
+                    subject_id=subject_pk,
+                    regressions_only=False,
+                    with_prev=True,
+                    count_total=False,
+                )
+                if entries:
+                    group = group_mark_changes_by_assessor(entries)[0]
+                else:
+                    group = {
+                        "assessor_id": summary["assessor_id"],
+                        "who": summary["who"],
+                        "user": None,
+                        "entries": [],
+                        "latest": summary["latest"],
+                        "count": 0,
+                        "regression_count": 0,
+                        "more_count": 0,
+                    }
+                group["count"] = summary["count"]
+                group["who"] = summary["who"]
+                group["latest"] = summary["latest"] or group.get("latest")
+                group["more_count"] = max(0, summary["count"] - len(group["entries"]))
+                grouped.append(group)
+                shown += len(group["entries"])
+    else:
+        # Day grouping or regressions: paginate the entry list
+        fetch_limit = 400 if regressions_only else 300
+        entries, total = collect_mark_changes(
+            request.user,
+            days=days,
+            limit=fetch_limit,
+            assessor_id=assessor_pk,
+            subject_id=subject_pk,
+            regressions_only=regressions_only,
+            with_prev=True,
+            count_total=True,
+        )
+        if group_by == "day":
+            day_rows = group_mark_changes_by_day(entries)
+            paginator = Paginator(day_rows, DAYS_PER_PAGE)
+            page_obj = paginator.get_page(page_num)
+            grouped = list(page_obj)
+            shown = sum(d["count"] for d in grouped)
+        else:
+            # Staff grouping of a filtered/regression slice, paginated by staff
+            staff_groups = group_mark_changes_by_assessor(entries)
+            paginator = Paginator(staff_groups, STAFF_PER_PAGE)
+            page_obj = paginator.get_page(page_num)
+            grouped = list(page_obj)
+            shown = sum(len(g["entries"]) for g in grouped)
+            staff_total = len(staff_groups)
+
+    # Preserve filters in pagination links
+    query = request.GET.copy()
+    query.pop("page", None)
+    querystring = query.urlencode()
+
+    return render(
+        request,
+        "core/mark_changes.html",
+        {
+            "grouped": grouped,
+            "group_by": group_by,
+            "total": total,
+            "days": days,
+            "assessor_id": assessor_pk or "",
+            "subject_id": subject_pk or "",
+            "regressions_only": regressions_only,
+            "assessor_opts": assessor_opts,
+            "subject_opts": subject_opts,
+            "page_obj": page_obj,
+            "querystring": querystring,
+            "shown": shown,
+            "staff_total": staff_total,
+            "entries_per_staff": ENTRIES_PER_STAFF,
+        },
+    )
+
 
 @login_required
 @require_POST
@@ -35,7 +222,23 @@ def switch_academic_year(request):
 @slt_required
 def setup_hub(request):
     """Central setup page listing all configuration sections."""
+    from core.models import SchoolSettings
+
+    school = SchoolSettings.load()
+    if request.method == "POST" and request.POST.get("action") == "dismiss_onboarding":
+        school.onboarding_dismissed = True
+        school.save(update_fields=["onboarding_dismissed"])
+        messages.success(request, "Setup checklist dismissed. You can reopen it from School settings.")
+        return redirect("core:setup_hub")
+
     sections = [
+        {
+            "title": "School settings",
+            "icon": "bi-building",
+            "desc": "School name, logo, pathway labels, and supported stack.",
+            "url": "core:school_settings",
+            "colour": "primary",
+        },
         {
             "title": "Academic Year Setup",
             "icon": "bi-calendar3",
@@ -44,16 +247,16 @@ def setup_hub(request):
             "colour": "primary",
         },
         {
-            "title": "Classes & Pathways",
+            "title": f"Classes & {school.grouping_label_plural or 'Pathways'}",
             "icon": "bi-diagram-3",
-            "desc": "Assign each class to a pathway (Explorers, Horizons, Futures, Preparations) and phase.",
+            "desc": f"Assign each class to a {(school.grouping_label or 'pathway').lower()} and optional phase.",
             "url": "core:classes_manage",
             "colour": "primary",
         },
         {
             "title": "Subjects",
             "icon": "bi-book",
-            "desc": "Manage taught subjects, applicable pathways/phases, and ordering.",
+            "desc": f"Manage taught subjects, applicable {(school.grouping_label_plural or 'pathways').lower()}/phases, and ordering.",
             "url": "core:subjects_manage",
             "colour": "primary",
         },
@@ -74,12 +277,107 @@ def setup_hub(request):
         {
             "title": "Arbor Integration",
             "icon": "bi-cloud-arrow-up",
-            "desc": "Push assessment data to Arbor MIS for parent portal.",
+            "desc": "Push assessment data to Arbor MIS (optional — CSV import works without it).",
             "url": "core:arbor_settings",
             "colour": "success",
         },
+        {
+            "title": "Import frameworks (CSV)",
+            "icon": "bi-filetype-csv",
+            "desc": "Bulk-import assessment statements without Arbor.",
+            "url": "assessments:import_statements",
+            "colour": "secondary",
+        },
     ]
-    return render(request, "core/setup_hub.html", {"sections": sections})
+    if not school.uses_arbor:
+        sections = [s for s in sections if s.get("url") != "core:arbor_settings"]
+        sections.append({
+            "title": "CSV pupil import",
+            "icon": "bi-people",
+            "desc": "Non-Arbor tier: import_students_csv management command (see docs/SUPPORTED_STACK.md).",
+            "url": None,
+            "colour": "secondary",
+        })
+    checklist = school.onboarding_checklist()
+    return render(request, "core/setup_hub.html", {
+        "sections": sections,
+        "school": school,
+        "checklist": checklist,
+        "show_onboarding": school.show_onboarding,
+        "checklist_done": sum(1 for i in checklist if i["done"]),
+        "checklist_total": len(checklist),
+    })
+
+
+@slt_required
+def school_settings(request):
+    """White-label branding, class groupings, and stack flags."""
+    import re
+    from core.models import SchoolSettings, default_class_groupings
+
+    school = SchoolSettings.load()
+    if request.method == "POST":
+        school.organisation_name = (request.POST.get("organisation_name") or "").strip() or "Your School"
+        school.grouping_label = (request.POST.get("grouping_label") or "Pathway").strip()[:40] or "Pathway"
+        school.grouping_label_plural = (
+            request.POST.get("grouping_label_plural") or f"{school.grouping_label}s"
+        ).strip()[:40] or "Pathways"
+
+        # Flexible groupings from posted rows
+        codes = request.POST.getlist("group_code")
+        labels = request.POST.getlist("group_label")
+        enabled_flags = set(request.POST.getlist("group_enabled"))
+        phases_flags = set(request.POST.getlist("group_uses_phases"))
+        orders = request.POST.getlist("group_order")
+        groupings = []
+        seen = set()
+        for i, raw_code in enumerate(codes):
+            label = (labels[i] if i < len(labels) else "").strip() or "Group"
+            code = (raw_code or "").strip().upper()
+            if not code:
+                code = re.sub(r"[^A-Z0-9]+", "", label.upper())[:32] or f"G{i+1}"
+            code = code[:32]
+            if code in seen:
+                continue
+            seen.add(code)
+            try:
+                order = int(orders[i]) if i < len(orders) and str(orders[i]).strip() != "" else i
+            except (TypeError, ValueError):
+                order = i
+            groupings.append({
+                "code": code,
+                "label": label[:40],
+                "enabled": str(i) in enabled_flags,
+                "uses_phases": str(i) in phases_flags,
+                "order": order,
+            })
+        if not groupings:
+            groupings = default_class_groupings()
+        school.class_groupings = groupings
+
+        school.phase_1_label = (request.POST.get("phase_1_label") or "Phase 1").strip()
+        school.phase_2_label = (request.POST.get("phase_2_label") or "Phase 2").strip()
+        # phases_apply_to synced from uses_phases flags on save()
+        school.uses_arbor = request.POST.get("uses_arbor") == "on"
+        school.uses_microsoft_sso = request.POST.get("uses_microsoft_sso") == "on"
+        school.uses_mapp = request.POST.get("uses_mapp") == "on"
+        school.instance_slug = (request.POST.get("instance_slug") or "").strip()[:40]
+        if request.POST.get("clear_logo") == "on" and school.logo:
+            school.logo.delete(save=False)
+            school.logo = None
+        if request.FILES.get("logo"):
+            school.logo = request.FILES["logo"]
+        if request.POST.get("action") == "reopen_onboarding":
+            school.onboarding_dismissed = False
+        school.save()
+        messages.success(request, "School settings saved.")
+        return redirect("core:school_settings")
+
+    return render(request, "core/school_settings.html", {
+        "school": school,
+        "groupings": school._sorted_groupings(),
+        "checklist": school.onboarding_checklist(),
+    })
 
 
 @slt_required
@@ -88,7 +386,12 @@ def classes_manage(request):
 
     Students inherit pathway/phase from their class on save.
     """
-    from students.models import Student, PATHWAY_CHOICES, PHASE_CHOICES
+    from students.models import Student, get_pathway_choices, get_phase_choices
+    from core.models import SchoolSettings
+
+    PATHWAY_CHOICES = get_pathway_choices(enabled_only=False)
+    PHASE_CHOICES = get_phase_choices()
+    school = SchoolSettings.load()
 
     active_year = None
     session_year_id = request.session.get("active_year_id")
@@ -111,8 +414,7 @@ def classes_manage(request):
             valid_pw = {code for code, _ in PATHWAY_CHOICES}
             if pw and pw not in valid_pw:
                 pw = ""
-            # Phase only meaningful for Preparations
-            if pw != "PREP":
+            if not school.pathway_uses_phases(pw):
                 ph = None
 
             changed = False
@@ -143,6 +445,9 @@ def classes_manage(request):
         "rows": rows,
         "pathway_choices": PATHWAY_CHOICES,
         "phase_choices": PHASE_CHOICES,
+        "phases_apply_to": school.phases_apply_to,
+        "phase_group_codes": school.groupings_with_phases(),
+        "school": school,
     })
 
 
@@ -154,11 +459,13 @@ def subjects_manage(request):
     """
     from django.contrib.auth import get_user_model
     from django.db.models import Q
-    from students.models import Subject, PATHWAY_CHOICES, PHASE_CHOICES
+    from students.models import Subject, get_pathway_choices, get_phase_choices
     from assessments.models import AssessmentArea, AssessmentRecord
     from staff.models import SubjectLead
 
     User = get_user_model()
+    PATHWAY_CHOICES = get_pathway_choices(enabled_only=False)
+    PHASE_CHOICES = get_phase_choices()
 
     # Candidates for "Subject Lead" assignment: active users whose
     # StaffProfile.role is subject_lead (or SLT, who often also lead a
@@ -317,15 +624,10 @@ def users_manage(request):
     """
     from django.contrib.auth import get_user_model
     from staff.models import StaffProfile
+    from students.models import get_pathway_choices
 
     User = get_user_model()
-    PATHWAY_LEAD_CHOICES = [
-        ("", "—"),
-        ("PREP", "Preparations"),
-        ("EXP", "Explorers"),
-        ("FUT", "Futures"),
-        ("HOR", "Horizons"),
-    ]
+    PATHWAY_LEAD_CHOICES = [("", "—")] + list(get_pathway_choices(enabled_only=False))
 
     if request.method == "POST":
         action = request.POST.get("action", "save")
@@ -668,6 +970,7 @@ def _gather_class_insight_stats(class_group):
     areas = areas_qs.select_related("subject").prefetch_related("statements")
 
     # Latest status per student+statement
+    student_id_set = set(student_ids)
     latest_qs = (
         AssessmentRecord.objects.filter(student_id__in=student_ids)
         .values("student_id", "statement_id")
@@ -686,11 +989,16 @@ def _gather_class_insight_stats(class_group):
         stmt_ids = [s.pk for s in area.statements.all()]
         if not stmt_ids:
             continue
+        stmt_set = set(stmt_ids)
         counts = {"SEC": 0, "DEV": 0, "EME": 0, "NYA": 0}
         total = len(stmt_ids) * len(student_ids)
-        for sid in student_ids:
-            for stid in stmt_ids:
-                counts[status_lookup.get((sid, stid), "NYA")] += 1
+        assessed = 0
+        for (sid, stid), status in status_lookup.items():
+            if sid in student_id_set and stid in stmt_set:
+                counts[status] = counts.get(status, 0) + 1
+                assessed += 1
+        # Cells with no mark count as Not Yet Assessed
+        counts["NYA"] += max(0, total - assessed)
         t = total or 1
         area_rows.append({
             "subject": area.subject.name,
@@ -717,14 +1025,26 @@ def _gather_class_insight_stats(class_group):
         )
         unassessed = [s for s in students if s.pk not in assessed_ids]
 
+    # Keep the prompt short — local models (Ollama) slow down on long inputs
+    ranked = sorted(area_rows, key=lambda x: x["nya_pct"], reverse=True)
+    top_gaps = ranked[:20]
+    strongest = sorted(area_rows, key=lambda x: x["sec_pct"], reverse=True)[:5]
+
     lines = [
         f"Class: {class_group.name}",
         f"Active students: {len(students)}",
         f"Current term: {term}" if term else "Current term: (none configured)",
         "",
-        "Per-area coverage (latest status per student, % of all student/statement cells):",
+        "Strongest areas (highest % Secure):",
     ]
-    for r in sorted(area_rows, key=lambda x: x["nya_pct"], reverse=True):
+    for r in strongest:
+        lines.append(
+            f"- {r['subject']} / {r['name']}: "
+            f"{r['sec_pct']}% Secure, {r['eme_pct']}% Emerging, {r['nya_pct']}% Not Yet Assessed"
+        )
+    lines.append("")
+    lines.append("Biggest gaps (highest % Not Yet Assessed, top 20):")
+    for r in top_gaps:
         lines.append(
             f"- {r['subject']} / {r['name']}: "
             f"{r['sec_pct']}% Secure, {r['eme_pct']}% Emerging, {r['nya_pct']}% Not Yet Assessed"
@@ -784,7 +1104,7 @@ def class_insight_generate(request, class_id):
         "supportive guidance to a class teacher."
     )
 
-    reply, err = ai_chat(prompt, system=system, max_tokens=900, timeout=60)
+    reply, err = ai_chat(prompt, system=system, max_tokens=700, timeout=180)
     if err:
         return _render(ai_error=err)
 

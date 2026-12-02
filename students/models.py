@@ -14,6 +14,28 @@ PHASE_CHOICES = [
     (2, "Phase 2"),
 ]
 
+# Stable codes can be longer than the original 4-char West Gate set.
+PATHWAY_CODE_MAX_LENGTH = 32
+
+
+def get_pathway_choices(enabled_only=True):
+    """Pathway choices with school-configured display labels."""
+    from core.models import SchoolSettings
+
+    return SchoolSettings.load().get_pathway_choices(enabled_only=enabled_only)
+
+
+def get_phase_choices():
+    from core.models import SchoolSettings
+
+    return SchoolSettings.load().get_phase_choices()
+
+
+def pathway_display(code):
+    from core.models import SchoolSettings
+
+    return SchoolSettings.load().pathway_display(code) if code else ""
+
 
 class ClassGroup(models.Model):
     """A class group (e.g. 'Class 3B')."""
@@ -30,12 +52,14 @@ class ClassGroup(models.Model):
         blank=True, null=True, help_text="Year group number (e.g. 3)"
     )
     pathway = models.CharField(
-        max_length=4, choices=PATHWAY_CHOICES, blank=True,
-        help_text="West Gate pathway / house this class belongs to.",
+        max_length=PATHWAY_CODE_MAX_LENGTH,
+        blank=True,
+        default="",
+        help_text="School class-organisation group code (see School settings).",
     )
     phase = models.PositiveSmallIntegerField(
         choices=PHASE_CHOICES, blank=True, null=True,
-        help_text="Only used for the Preparations pathway (Phase 1 or 2).",
+        help_text="Optional phase within the grouping that uses phases (see School settings).",
     )
 
     class Meta:
@@ -58,9 +82,12 @@ class ClassGroup(models.Model):
         """Display label like 'Preparations · Phase 2' or 'Explorers'."""
         if not self.pathway:
             return ""
-        label = self.get_pathway_display()
-        if self.pathway == "PREP" and self.phase:
-            label += f" · Phase {self.phase}"
+        from core.models import SchoolSettings
+
+        school = SchoolSettings.load()
+        label = school.pathway_display(self.pathway)
+        if school.pathway_uses_phases(self.pathway) and self.phase:
+            label += f" · {school.phase_display(self.phase)}"
         return label
 
 class StudentGroup(models.Model):
@@ -145,7 +172,9 @@ class Student(models.Model):
         help_text="Unique Pupil Number"
     )
     date_of_birth = models.DateField(blank=True, null=True)
-    pathway = models.CharField(max_length=4, choices=PATHWAY_CHOICES, default="PREP")
+    pathway = models.CharField(
+        max_length=PATHWAY_CODE_MAX_LENGTH, blank=True, default="PREP"
+    )
     phase = models.PositiveSmallIntegerField(choices=PHASE_CHOICES, default=1)
     year_group = models.PositiveSmallIntegerField(
         blank=True, null=True, help_text="Current year group"
@@ -170,6 +199,15 @@ class Student(models.Model):
     @property
     def full_name(self):
         return f"{self.first_name} {self.last_name}"
+
+    @property
+    def pathway_label(self):
+        """School-configured pathway display name (not the static choices label)."""
+        return pathway_display(self.pathway)
+
+    def get_pathway_display(self):
+        """Compat for templates/code that call get_pathway_display()."""
+        return self.pathway_label
 
     def save(self, *args, **kwargs):
         # Keep student.pathway / phase in sync with their class group so

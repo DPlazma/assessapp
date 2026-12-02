@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% block breadcrumb %}
+<nav aria-label="breadcrumb" class="container-fluid pt-2">
+    <ol class="breadcrumb mb-0 small">
+        <li class="breadcrumb-item"><a href="{% url 'core:dashboard' %}"><i class="bi bi-house-door"></i></a></li>
+        <li class="breadcrumb-item"><a href="{% url 'assessments:framework_hub' %}">Frameworks</a></li>
+        <li class="breadcrumb-item"><a href="{% url 'assessments:framework_guide' framework.pk %}">{{ framework.name }}</a></li>
+        <li class="breadcrumb-item active">Edit guide</li>
+    </ol>
+</nav>
+{% endblock %}
+{% block title %}Edit guide — {{ framework.name }} — AssessApp{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+    <div>
+        <h4 class="mb-0">
+            <a href="{% url 'assessments:framework_guide' framework.pk %}" class="text-decoration-none text-muted">
+                <i class="bi bi-arrow-left me-2"></i>
+            </a>
+            Edit guide — {{ framework.name }}
+        </h4>
+        <p class="text-muted small mb-0">Headings and notes for teachers, plus optional documents.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'assessments:framework_guide' framework.pk %}" class="btn btn-sm btn-outline-primary">
+            <i class="bi bi-eye me-1"></i>Preview
+        </a>
+        <a href="{% url 'assessments:framework_detail' framework.pk %}" class="btn btn-sm btn-outline-secondary">
+            <i class="bi bi-bricks me-1"></i>Manage framework
+        </a>
+    </div>
+</div>
+
+<div class="row g-4">
+    <div class="col-lg-8">
+        <div class="d-flex align-items-center justify-content-between mb-2">
+            <h6 class="mb-0"><i class="bi bi-list-ul me-1"></i>Sections</h6>
+            {% if not sections %}
+            <form method="post" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="seed_defaults">
+                <button class="btn btn-sm btn-outline-secondary">
+                    <i class="bi bi-magic me-1"></i>Add starter headings
+                </button>
+            </form>
+            {% endif %}
+        </div>
+
+        {% for section in sections %}
+        <div class="card border-0 shadow-sm mb-3">
+            <div class="card-body">
+                <form method="post">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="update_section">
+                    <input type="hidden" name="section_id" value="{{ section.pk }}">
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">Heading</label>
+                        <input type="text" name="title" class="form-control form-control-sm"
+                               value="{{ section.title }}" required maxlength="200">
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold mb-1">Content</label>
+                        <textarea name="body" class="form-control form-control-sm" rows="6"
+                                  placeholder="Understanding, key activities, assessment tips…">{{ section.body }}</textarea>
+                        <div class="form-text">Plain text is fine. Simple HTML (lists, bold) also works.</div>
+                    </div>
+                    <div class="d-flex flex-wrap gap-1">
+                        <button class="btn btn-sm btn-primary">Save section</button>
+                    </div>
+                </form>
+                <div class="d-flex flex-wrap gap-1 mt-2 pt-2 border-top">
+                    <form method="post" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="move_section">
+                        <input type="hidden" name="section_id" value="{{ section.pk }}">
+                        <input type="hidden" name="direction" value="up">
+                        <button class="btn btn-sm btn-outline-secondary" {% if forloop.first %}disabled{% endif %}
+                                title="Move up"><i class="bi bi-arrow-up"></i></button>
+                    </form>
+                    <form method="post" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="move_section">
+                        <input type="hidden" name="section_id" value="{{ section.pk }}">
+                        <input type="hidden" name="direction" value="down">
+                        <button class="btn btn-sm btn-outline-secondary" {% if forloop.last %}disabled{% endif %}
+                                title="Move down"><i class="bi bi-arrow-down"></i></button>
+                    </form>
+                    <form method="post" class="d-inline ms-auto"
+                          onsubmit="return confirm('Delete this section?');">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="delete_section">
+                        <input type="hidden" name="section_id" value="{{ section.pk }}">
+                        <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i>Delete</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+        {% empty %}
+        <div class="alert alert-light border">
+            No sections yet. Use starter headings or add your own below.
+        </div>
+        {% endfor %}
+
+        <div class="card border-0 shadow-sm mb-3">
+            <div class="card-header bg-white">
+                <h6 class="mb-0"><i class="bi bi-plus-lg me-1"></i>Add section</h6>
+            </div>
+            <div class="card-body">
+                <form method="post">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="add_section">
+                    <div class="mb-2">
+                        <input type="text" name="title" class="form-control form-control-sm"
+                               placeholder="Heading (e.g. Key activities)" required maxlength="200">
+                    </div>
+                    <div class="mb-2">
+                        <textarea name="body" class="form-control form-control-sm" rows="4"
+                                  placeholder="Optional content"></textarea>
+                    </div>
+                    <button class="btn btn-sm btn-primary">Add section</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card border-0 shadow-sm mb-3">
+            <div class="card-header bg-white">
+                <h6 class="mb-0"><i class="bi bi-paperclip me-1"></i>Documents</h6>
+            </div>
+            <ul class="list-group list-group-flush">
+                {% for att in attachments %}
+                <li class="list-group-item d-flex justify-content-between align-items-start gap-2">
+                    <div class="min-w-0">
+                        <a href="{{ att.file.url }}" target="_blank" rel="noopener" class="text-decoration-none">
+                            {{ att.title }}
+                        </a>
+                        {% if att.original_filename %}
+                        <div class="text-muted text-truncate" style="font-size:0.7rem;">{{ att.original_filename }}</div>
+                        {% endif %}
+                    </div>
+                    <form method="post" onsubmit="return confirm('Remove this document?');">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="delete_attachment">
+                        <input type="hidden" name="attachment_id" value="{{ att.pk }}">
+                        <button class="btn btn-sm btn-outline-danger py-0 px-1"><i class="bi bi-x-lg"></i></button>
+                    </form>
+                </li>
+                {% empty %}
+                <li class="list-group-item text-muted small">No documents yet.</li>
+                {% endfor %}
+            </ul>
+            <div class="card-body border-top">
+                <form method="post" enctype="multipart/form-data">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="add_attachment">
+                    <div class="mb-2">
+                        <input type="text" name="title" class="form-control form-control-sm"
+                               placeholder="Title (optional)" maxlength="200">
+                    </div>
+                    <div class="mb-2">
+                        <input type="file" name="file" class="form-control form-control-sm" required>
+                    </div>
+                    <button class="btn btn-sm btn-outline-primary w-100">
+                        <i class="bi bi-upload me-1"></i>Upload
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

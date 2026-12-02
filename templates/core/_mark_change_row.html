@@ -1,0 +1,39 @@
+<a class="list-group-item list-group-item-action py-2"
+   href="{% url 'students:progress' entry.record.student_id %}">
+    <div class="d-flex align-items-start gap-2">
+        <div class="d-flex align-items-center gap-1 flex-shrink-0">
+            {% if entry.prev_status and entry.is_change %}
+            <span class="badge status-{{ entry.prev_status }}" style="min-width:1.5rem;">
+                {{ entry.prev_status.0 }}
+            </span>
+            <i class="bi bi-arrow-right text-muted"></i>
+            {% endif %}
+            <span class="badge status-{{ entry.record.status }}{% if entry.is_regression %} border border-danger{% endif %}"
+                  style="min-width:1.5rem;">
+                {{ entry.record.get_status_display.0 }}
+            </span>
+        </div>
+        <div class="flex-grow-1 min-w-0">
+            <div class="small">
+                <strong>{{ entry.record.student.full_name }}</strong>
+                {% if entry.record.student.class_group %}
+                <span class="text-muted">· {{ entry.record.student.class_group.name }}</span>
+                {% endif %}
+                <span class="text-muted">· {{ entry.subject }}</span>
+            </div>
+            <div class="text-muted" style="font-size:0.75rem;">
+                {% if group_by == "day" %}{{ entry.who }} · {% endif %}
+                {% if entry.when %}{{ entry.when|date:"d M Y H:i" }}{% endif %}
+                {% if entry.is_regression %}
+                <span class="text-danger ms-1"><i class="bi bi-graph-down-arrow"></i> Regression</span>
+                {% endif %}
+            </div>
+            {% if entry.record.statement %}
+            <div class="text-muted text-truncate mt-1" style="font-size:0.7rem;"
+                 title="{{ entry.record.statement.statement_text }}">
+                {{ entry.record.statement.statement_text|truncatechars:120 }}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</a>
