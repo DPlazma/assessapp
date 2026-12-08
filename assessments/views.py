@@ -1176,6 +1176,30 @@ def edit_area_statements(request, area_id):
                             AssessmentStatement.objects.filter(pk=s.pk).update(order=i)
             return redirect("assessments:edit_area_statements", area_id=area_id)
 
+        elif action == "reorder_list":
+            # Full ordered id list for one group (drag-and-drop / in-place arrows).
+            raw_ids = request.POST.getlist("statement_ids")
+            try:
+                ordered_ids = [int(pk) for pk in raw_ids if str(pk).strip()]
+            except (TypeError, ValueError):
+                ordered_ids = []
+            if ordered_ids:
+                stmts = list(
+                    area.statements.filter(pk__in=ordered_ids).select_related("sub_area")
+                )
+                by_id = {s.pk: s for s in stmts}
+                # Only reorder when every id belongs to this area and one group.
+                if len(by_id) == len(ordered_ids):
+                    sub_areas = {by_id[pk].sub_area_id for pk in ordered_ids}
+                    if len(sub_areas) == 1:
+                        for i, pk in enumerate(ordered_ids, start=1):
+                            stmt = by_id[pk]
+                            if stmt.order != i:
+                                AssessmentStatement.objects.filter(pk=pk).update(order=i)
+            if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                return JsonResponse({"ok": True})
+            return redirect("assessments:edit_area_statements", area_id=area_id)
+
         else:
             return redirect("assessments:edit_area_statements", area_id=area_id)
 

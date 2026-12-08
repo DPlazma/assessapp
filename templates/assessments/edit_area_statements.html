@@ -1,6 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Edit Statements — {{ area.name }} — AssessApp{% endblock %}
 
+{% block extra_css %}
+<style>
+    .statement-drag-handle {
+        cursor: grab;
+        color: #adb5bd;
+        padding: 0.15rem 0.35rem;
+        user-select: none;
+        touch-action: none;
+    }
+    .statement-drag-handle:active { cursor: grabbing; }
+    .statement-item.dragging { opacity: 0.45; }
+    .statement-item.drag-over {
+        outline: 2px dashed #0d6efd;
+        outline-offset: -2px;
+    }
+    .statement-item .order-badge { min-width: 1.75rem; }
+</style>
+{% endblock %}
+
 {% block content %}
 <nav aria-label="breadcrumb" class="mb-3">
     <ol class="breadcrumb">
@@ -13,12 +32,14 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
         <h5 class="mb-1">{{ area.name }}</h5>
-        <p class="text-muted small mb-0">{{ area.framework.name }} — {{ area.subject.name }}</p>
+        <p class="text-muted small mb-0">{{ area.framework.name }} — {{ area.subject.name }} · Drag the grip to reorder</p>
     </div>
     <a href="{% url 'assessments:manage_sub_areas' area.pk %}" class="btn btn-sm btn-outline-info">
         <i class="bi bi-layers me-1"></i>Manage Levels
     </a>
 </div>
+
+{% csrf_token %}
 
 {% for group in grouped_statements %}
 {# ── Level header (if grouped by sub_area) ── #}
@@ -31,36 +52,29 @@
 {% endif %}
 
 <!-- Existing statements -->
-<div class="list-group mb-3">
+<div class="list-group mb-3 statement-list" data-sub-area-key="{{ group.sub_area_key }}">
     {% for statement in group.statements %}
-    <div class="list-group-item">
+    <div class="list-group-item statement-item" data-statement-id="{{ statement.pk }}">
         <div class="d-flex justify-content-between align-items-start">
-            <div class="flex-grow-1 me-2">
-                <span class="badge bg-secondary me-1">{{ statement.order }}</span>
-                {{ statement.statement_text }}
+            <div class="d-flex align-items-start flex-grow-1 me-2">
+                <span class="statement-drag-handle me-1" title="Drag to reorder" role="button" tabindex="0" aria-label="Drag to reorder">
+                    <i class="bi bi-grip-vertical"></i>
+                </span>
+                <div class="flex-grow-1">
+                    <span class="badge bg-secondary me-1 order-badge">{{ statement.order }}</span>
+                    {{ statement.statement_text }}
+                </div>
             </div>
             <div class="d-flex gap-1">
                 <div class="btn-group btn-group-sm" role="group" aria-label="Reorder">
-                    <form method="post" class="d-inline">
-                        {% csrf_token %}
-                        <input type="hidden" name="action" value="reorder">
-                        <input type="hidden" name="statement_id" value="{{ statement.pk }}">
-                        <input type="hidden" name="direction" value="up">
-                        <button type="submit" class="btn btn-sm btn-outline-secondary" title="Move up"
-                                {% if forloop.first %}disabled{% endif %}>
-                            <i class="bi bi-arrow-up"></i>
-                        </button>
-                    </form>
-                    <form method="post" class="d-inline">
-                        {% csrf_token %}
-                        <input type="hidden" name="action" value="reorder">
-                        <input type="hidden" name="statement_id" value="{{ statement.pk }}">
-                        <input type="hidden" name="direction" value="down">
-                        <button type="submit" class="btn btn-sm btn-outline-secondary" title="Move down"
-                                {% if forloop.last %}disabled{% endif %}>
-                            <i class="bi bi-arrow-down"></i>
-                        </button>
-                    </form>
+                    <button type="button" class="btn btn-sm btn-outline-secondary stmt-move-up" title="Move up"
+                            {% if forloop.first %}disabled{% endif %}>
+                        <i class="bi bi-arrow-up"></i>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary stmt-move-down" title="Move down"
+                            {% if forloop.last %}disabled{% endif %}>
+                        <i class="bi bi-arrow-down"></i>
+                    </button>
                 </div>
                 {% if sub_areas.count %}
                 <div class="dropdown">
@@ -134,7 +148,7 @@
         </form>
     </div>
     {% empty %}
-    <div class="list-group-item text-muted text-center">
+    <div class="list-group-item text-muted text-center statement-empty">
         No statements yet. Add one below.
     </div>
     {% endfor %}
@@ -217,5 +231,129 @@ function cancelEdit(stmtId) {
 {% if bulk_preview %}
 document.getElementById('bulk-preview-anchor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 {% endif %}
+
+(function () {
+    var csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;
+    var reorderUrl = '{% url "assessments:edit_area_statements" area.pk %}';
+    var dragSrc = null;
+
+    function itemsIn(list) {
+        return Array.from(list.querySelectorAll(':scope > .statement-item'));
+    }
+
+    function refreshListUI(list) {
+        itemsIn(list).forEach(function (el, idx, arr) {
+            var badge = el.querySelector('.order-badge');
+            if (badge) badge.textContent = String(idx + 1);
+            var up = el.querySelector('.stmt-move-up');
+            var down = el.querySelector('.stmt-move-down');
+            if (up) up.disabled = idx === 0;
+            if (down) down.disabled = idx === arr.length - 1;
+        });
+    }
+
+    function saveOrder(list) {
+        var ids = itemsIn(list).map(function (el) { return el.dataset.statementId; });
+        if (!ids.length) return;
+        var body = new URLSearchParams();
+        body.append('action', 'reorder_list');
+        ids.forEach(function (id) { body.append('statement_ids', id); });
+        fetch(reorderUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-CSRFToken': csrfToken,
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: body.toString(),
+        });
+    }
+
+    function moveItem(item, direction) {
+        var list = item.closest('.statement-list');
+        if (!list) return;
+        if (direction === 'up' && item.previousElementSibling &&
+            item.previousElementSibling.classList.contains('statement-item')) {
+            list.insertBefore(item, item.previousElementSibling);
+        } else if (direction === 'down' && item.nextElementSibling &&
+                   item.nextElementSibling.classList.contains('statement-item')) {
+            list.insertBefore(item.nextElementSibling, item);
+        } else {
+            return;
+        }
+        refreshListUI(list);
+        saveOrder(list);
+    }
+
+    document.querySelectorAll('.statement-list').forEach(function (list) {
+        list.querySelectorAll('.statement-item').forEach(function (item) {
+            var handle = item.querySelector('.statement-drag-handle');
+            if (handle) {
+                handle.addEventListener('mousedown', function () {
+                    item.setAttribute('draggable', 'true');
+                });
+                handle.addEventListener('mouseup', function () {
+                    item.removeAttribute('draggable');
+                });
+            }
+
+            item.addEventListener('dragstart', function (e) {
+                if (!this.getAttribute('draggable')) {
+                    e.preventDefault();
+                    return;
+                }
+                dragSrc = this;
+                this.classList.add('dragging');
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', this.dataset.statementId);
+            });
+
+            item.addEventListener('dragend', function () {
+                this.classList.remove('dragging');
+                this.removeAttribute('draggable');
+                list.querySelectorAll('.statement-item').forEach(function (el) {
+                    el.classList.remove('drag-over');
+                });
+                dragSrc = null;
+            });
+
+            item.addEventListener('dragover', function (e) {
+                if (!dragSrc || dragSrc === this || dragSrc.parentElement !== list) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                this.classList.add('drag-over');
+            });
+
+            item.addEventListener('dragleave', function () {
+                this.classList.remove('drag-over');
+            });
+
+            item.addEventListener('drop', function (e) {
+                e.preventDefault();
+                this.classList.remove('drag-over');
+                if (!dragSrc || dragSrc === this || dragSrc.parentElement !== list) return;
+                var all = itemsIn(list);
+                var fromIdx = all.indexOf(dragSrc);
+                var toIdx = all.indexOf(this);
+                if (fromIdx < toIdx) {
+                    list.insertBefore(dragSrc, this.nextSibling);
+                } else {
+                    list.insertBefore(dragSrc, this);
+                }
+                refreshListUI(list);
+                saveOrder(list);
+            });
+
+            var upBtn = item.querySelector('.stmt-move-up');
+            var downBtn = item.querySelector('.stmt-move-down');
+            if (upBtn) {
+                upBtn.addEventListener('click', function () { moveItem(item, 'up'); });
+            }
+            if (downBtn) {
+                downBtn.addEventListener('click', function () { moveItem(item, 'down'); });
+            }
+        });
+    });
+})();
 </script>
 {% endblock %}
